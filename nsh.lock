@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "navidog-data-table",
+      "version": "0.1.0",
+      "path": "ext/navidog-data-table",
+      "module": "navidog-data-table"
+    },
+    {
+      "name": "navidog-native",
+      "version": "0.1.0",
+      "path": "ext/navidog-native",
+      "module": "navidog-native"
+    }
+  ]
+}
