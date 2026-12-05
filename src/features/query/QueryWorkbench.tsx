@@ -676,7 +676,23 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             running={running()}
             activeResultIndex={activeResultIndex()}
             results={results()}
+            connectionId={selectedConnId()}
+            database={selectedDatabase() || currentConn()?.database || null}
+            schema={props.tab.schema ?? activeSchema() ?? null}
             dialect={currentDialect()}
+            onRefreshResultStatement={async (statement, idx) => {
+              const cid = selectedConnId();
+              if (!cid) return;
+              const exec = await nativeApi.executeSql(
+                cid,
+                statement,
+                selectedDatabase() || currentConn()?.database || null,
+              );
+              const refreshed = exec.results[0];
+              if (refreshed) {
+                results.update((list) => list.map((item, i) => (i === idx ? refreshed : item)));
+              }
+            }}
             messages={messages()}
             explainResult={explainResult()}
             history={history()}

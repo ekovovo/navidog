@@ -699,6 +699,8 @@ impl Session for MySqlSession {
                     affected_rows: count,
                     elapsed_ms: start.elapsed().as_millis() as u64,
                     message: format!("{count} row(s) returned"),
+                    editable_table: None,
+                    editable_schema: None,
                 });
             } else {
                 results.push(QueryResultSet {
@@ -708,6 +710,8 @@ impl Session for MySqlSession {
                     affected_rows: affected,
                     elapsed_ms: start.elapsed().as_millis() as u64,
                     message: format!("{affected} row(s) affected"),
+                    editable_table: None,
+                    editable_schema: None,
                 });
             }
         }

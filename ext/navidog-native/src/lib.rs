@@ -772,7 +772,35 @@ impl NavidogDb {
             let res = session.execute_sql(database.as_deref(), &sql).await;
             let store = ConfigStore::new(&root);
             match res {
-                Ok(exec) => {
+                Ok(mut exec) => {
+                    // Enrich single-table SELECT results with target table + primary key info for inline editing.
+                    for r in &mut exec.results {
+                        if r.columns.is_empty() {
+                            continue;
+                        }
+                        if let Some((schema, table)) =
+                            navidog_sql::editable_source_table(dialect, &r.statement)
+                        {
+                            r.editable_table = Some(table.clone());
+                            r.editable_schema = schema.clone();
+                            if let Ok(meta) = session
+                                .describe_table(db_for_log.as_deref(), schema.as_deref(), &table)
+                                .await
+                            {
+                                let pk_names: std::collections::HashSet<String> = meta
+                                    .columns
+                                    .iter()
+                                    .filter(|c| c.primary_key)
+                                    .map(|c| c.name.to_ascii_lowercase())
+                                    .collect();
+                                for col in &mut r.columns {
+                                    if pk_names.contains(&col.name.to_ascii_lowercase()) {
+                                        col.primary_key = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let total_rows: u64 = exec.results.iter().map(|r| r.affected_rows).sum();
                     let _ = store.append_history(
                         SqlHistoryEntry::success(

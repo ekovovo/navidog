@@ -262,6 +262,12 @@ pub struct QueryResultSet {
     pub affected_rows: u64,
     pub elapsed_ms: u64,
     pub message: String,
+    /// Target table when the query is a single-table editable SELECT.
+    #[serde(default)]
+    pub editable_table: Option<String>,
+    /// Optional explicit schema for `editable_table`.
+    #[serde(default)]
+    pub editable_schema: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

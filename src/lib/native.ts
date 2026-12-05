@@ -257,6 +257,8 @@ export interface QueryResultSet {
   affectedRows: number;
   elapsedMs: number;
   message: string;
+  editableTable?: string | null;
+  editableSchema?: string | null;
 }
 
 export interface QueryExecution {

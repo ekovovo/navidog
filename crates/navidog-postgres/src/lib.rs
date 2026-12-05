@@ -790,6 +790,8 @@ impl Session for PostgresSession {
                         affected_rows: count,
                         elapsed_ms: start.elapsed().as_millis() as u64,
                         message: format!("{count} row(s) returned"),
+                        editable_table: None,
+                        editable_schema: None,
                     });
                 }
                 Ok(stmt) => {
@@ -801,6 +803,8 @@ impl Session for PostgresSession {
                         affected_rows: affected,
                         elapsed_ms: start.elapsed().as_millis() as u64,
                         message: format!("{affected} row(s) affected"),
+                        editable_table: None,
+                        editable_schema: None,
                     });
                 }
                 Err(_) => {
@@ -813,6 +817,8 @@ impl Session for PostgresSession {
                         affected_rows: 0,
                         elapsed_ms: start.elapsed().as_millis() as u64,
                         message: "Command completed".to_owned(),
+                        editable_table: None,
+                        editable_schema: None,
                     });
                 }
             }

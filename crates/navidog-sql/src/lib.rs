@@ -673,9 +673,139 @@ fn strip_ident_quotes(s: &str) -> String {
     s.trim_matches(|c| c == '"' || c == '`').to_owned()
 }
 
+/// Extracts `(schema, table)` when a SQL statement is a single-table editable `SELECT`.
+/// Returns `None` for JOINs, aggregates (`GROUP BY`/`HAVING`), `DISTINCT`, set ops, or subqueries.
+pub fn editable_source_table(dialect: Dialect, sql: &str) -> Option<(Option<String>, String)> {
+    let raw = tokenize(dialect, sql);
+    let tokens: Vec<&Token> = raw
+        .iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let is_word = |t: &Token, kw: &str| t.kind == TokenKind::Word && t.text.eq_ignore_ascii_case(kw);
+    let unquote_ident = |t: &Token| -> Option<String> {
+        match t.kind {
+            TokenKind::Word => Some(t.text.clone()),
+            TokenKind::QuotedIdent => {
+                let s = t.text.as_str();
+                if s.len() >= 2 {
+                    Some(s[1..s.len() - 1].replace("\"\"", "\"").replace("``", "`"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+
+    if !is_word(tokens[0], "SELECT") {
+        return None;
+    }
+    if tokens.get(1).is_some_and(|t| is_word(t, "DISTINCT")) {
+        return None;
+    }
+
+    // Scan top-level (paren depth == 0) tokens to locate FROM and reject non-editable constructs.
+    let mut depth = 0i32;
+    let mut from_idx: Option<usize> = None;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok.kind == TokenKind::Symbol {
+            if tok.text == "(" {
+                depth += 1;
+                continue;
+            } else if tok.text == ")" {
+                depth -= 1;
+                continue;
+            }
+        }
+        if depth != 0 {
+            continue;
+        }
+        if tok.kind == TokenKind::Word {
+            let up = tok.text.to_ascii_uppercase();
+            if matches!(
+                up.as_str(),
+                "JOIN" | "UNION" | "INTERSECT" | "EXCEPT" | "GROUP" | "HAVING"
+            ) {
+                return None;
+            }
+            if up == "FROM" && from_idx.is_none() {
+                from_idx = Some(idx);
+            }
+        }
+    }
+
+    let mut idx = from_idx? + 1;
+    let first = unquote_ident(tokens.get(idx)?)?;
+    idx += 1;
+
+    // Optional `schema.table` qualification
+    let (schema, table) = if tokens.get(idx).is_some_and(|t| t.kind == TokenKind::Symbol && t.text == ".") {
+        idx += 1;
+        let second = unquote_ident(tokens.get(idx)?)?;
+        idx += 1;
+        (Some(first), second)
+    } else {
+        (None, first)
+    };
+
+    // Reject comma-separated multi-table FROM (`FROM a, b` or `FROM a AS x, b`)
+    while let Some(tok) = tokens.get(idx) {
+        if tok.kind == TokenKind::Semicolon {
+            break;
+        }
+        if tok.kind == TokenKind::Symbol && tok.text == "," {
+            return None;
+        }
+        if tok.kind == TokenKind::Word {
+            let up = tok.text.to_ascii_uppercase();
+            if matches!(
+                up.as_str(),
+                "WHERE" | "ORDER" | "LIMIT" | "OFFSET" | "FETCH" | "FOR" | "WINDOW"
+            ) {
+                break;
+            }
+        }
+        idx += 1;
+    }
+
+    Some((schema, table))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_single_table_editable_select() {
+        assert_eq!(
+            editable_source_table(Dialect::Postgres, "SELECT * FROM \"public\".\"users\" WHERE id > 1"),
+            Some((Some("public".into()), "users".into()))
+        );
+        assert_eq!(
+            editable_source_table(Dialect::MySql, "SELECT id, name FROM `orders` o ORDER BY id DESC LIMIT 50;"),
+            Some((None, "orders".into()))
+        );
+        assert_eq!(
+            editable_source_table(Dialect::Postgres, "SELECT DISTINCT name FROM users"),
+            None
+        );
+        assert_eq!(
+            editable_source_table(Dialect::Postgres, "SELECT * FROM users u JOIN orders o ON o.user_id = u.id"),
+            None
+        );
+        assert_eq!(
+            editable_source_table(Dialect::Postgres, "SELECT * FROM users, orders"),
+            None
+        );
+        assert_eq!(
+            editable_source_table(Dialect::Sqlite, "SELECT role, COUNT(*) FROM users GROUP BY role"),
+            None
+        );
+    }
 
     #[test]
     fn splits_and_locates_statement_at_cursor() {
