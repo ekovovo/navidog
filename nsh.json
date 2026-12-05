@@ -1,0 +1,11 @@
+{
+  "name": "navidog",
+  "id": "com.example.navidog",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "navidog-native": {
+      "path": "ext/navidog-native"
+    }
+  }
+}
