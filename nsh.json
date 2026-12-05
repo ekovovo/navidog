@@ -1,8 +1,16 @@
 {
-  "name": "navidog",
-  "id": "com.example.navidog",
-  "version": "1.0.0",
+  "name": "Navidog",
+  "id": "ci.nn.navidog",
+  "version": "0.1.0",
   "build": 1,
+  "theme": "src/theme/theme.json",
+  "updater": {
+    "github": "xhofe/navidog",
+    "channels": {
+      "nightly": "https://github.com/xhofe/navidog/releases/download/nightly/latest.json"
+    },
+    "publicKey": "r1LgAHOEFG5Xs4be8LghuusVCehMDLHz2bL4gy7daUQ="
+  },
   "dependencies": {
     "navidog-native": {
       "path": "ext/navidog-native"

@@ -1,0 +1,383 @@
+app:
+  name: Navidog
+  tagline: 原生多引擎数据库工作台，支持 MySQL、PostgreSQL 与 SQLite
+  ready: 就绪
+  loading: 加载中…
+  no_connection: 未选择连接
+  welcome_title: 欢迎使用 Navidog
+  welcome_subtitle: 连接到 MySQL、PostgreSQL 或 SQLite，高效浏览对象、编辑数据与执行 SQL 查询。
+  new_connection_cta: 新建连接
+  open_sqlite_cta: 打开 SQLite 文件
+  quick_shortcuts_title: 常用快捷键
+
+menu:
+  file: 文件
+  edit: 编辑
+  view: 视图
+  query: 查询
+  tools: 工具
+  help: 帮助
+  new_connection: 新建连接…
+  new_query: 新建查询
+  new_table: 新建表…
+  refresh: 刷新
+  close_tab: 关闭标签页
+  settings: 偏好设置…
+  check_updates: 检查更新…
+  about: 关于 Navidog
+  toggle_sidebar: 显示/隐藏导航栏
+  toggle_inspector: 显示/隐藏信息窗格
+  command_palette: 命令面板…
+  quick_open: 快速跳转对象…
+  run_query: 运行当前 / 选中语句
+  run_all: 运行全部语句
+  explain_query: 解释执行计划
+  format_sql: 格式化 SQL
+
+common:
+  ok: 确定
+  cancel: 取消
+  save: 保存
+  apply: 应用
+  discard: 放弃
+  delete: 删除
+  confirm: 确认
+  close: 关闭
+  edit: 编辑
+  duplicate: 复制
+  rename: 重命名
+  refresh: 刷新
+  search: 搜索
+  filter: 筛选
+  clear: 清空
+  copy: 复制
+  paste: 粘贴
+  add: 添加
+  remove: 移除
+  back: 返回
+  next: 下一步
+  yes: 是
+  no: 否
+  none: 无
+  name: 名称
+  type: 类型
+  value: 值
+  comment: 注释
+  preview_sql: 预览 SQL
+  no_results: 没有匹配项
+  error_title: 操作失败
+  unsaved_changes: 未保存的更改
+
+shell:
+  sidebar_title: 连接
+  inspector_title: 信息
+  no_tabs_title: 暂无打开的标签页
+  no_tabs_hint: 在左侧双击任意数据表打开，或按 %{shortcut} 快速跳转到数据库对象。
+  status_connected: 已连接
+  status_disconnected: 未连接
+  status_connecting: 连接中…
+  status_rows: "%{count} 行"
+  status_elapsed: "%{ms} ms"
+  status_changes: "%{count} 处待提交更改"
+
+command:
+  palette_placeholder: 输入命令名称…
+  quick_open_placeholder: 快速跳转到连接、数据表、视图或查询…
+  group_navigation: 导航
+  group_actions: 操作
+  group_appearance: 外观
+  group_objects: 对象
+  cmd_new_connection: 新建连接
+  cmd_new_query: 新建 SQL 查询
+  cmd_toggle_sidebar: 切换导航侧栏
+  cmd_toggle_inspector: 切换信息窗格
+  cmd_open_settings: 打开偏好设置
+  cmd_check_updates: 检查更新
+  cmd_theme_light: 切换为浅色外观
+  cmd_theme_dark: 切换为深色外观
+  cmd_theme_system: 外观跟随系统
+  cmd_lang_en: 切换界面语言为 English
+  cmd_lang_zh: 切换界面语言为简体中文
+
+settings:
+  title: 偏好设置
+  tab_general: 常规
+  tab_editor: 编辑器与表格
+  tab_updates: 软件更新
+  tab_about: 关于
+  appearance: 外观模式
+  appearance_system: 跟随系统
+  appearance_light: 浅色
+  appearance_dark: 深色
+  accent_color: 强调色
+  accent_blue: 经典蓝
+  accent_indigo: 靛青
+  accent_graphite: 石墨灰
+  accent_emerald: 翡翠绿
+  language: 界面语言
+  language_system: 跟随系统
+  language_en: English
+  language_zh: 简体中文
+  page_size: 默认每页行数
+  editor_font_size: 编辑器字号
+  grid_font_size: 数据表格字号
+  auto_commit: 新建查询默认自动提交事务
+  update_channel: 更新通道
+  channel_stable: 稳定版 (Stable)
+  channel_nightly: 每日构建 (Nightly)
+  auto_check_updates: 启动时自动检查更新
+  check_now: 立即检查
+  update_up_to_date: 当前已是最新版本 (v%{version})。
+  update_available: 发现新版本 %{version}。
+  update_downloading: 正在下载更新 (%{percent}%)…
+  update_ready_restart: 更新已下载完成，可立即安装。
+  install_and_restart: 安装并重启
+  install_on_quit: 退出时安装
+  update_dev_notice: 开发运行模式下不执行自动更新检查。
+  update_failed: "检查更新失败：%{error}"
+  version_label: 版本 %{version} (Build %{build})
+
+connection:
+  title_new: 新建连接
+  title_edit: 编辑连接
+  select_dialect: 选择数据库引擎
+  import_uri: 从 URI 导入
+  uri_placeholder: "mysql://user:pass@host:3306/db 或 postgres://..."
+  parse_uri: 解析 URI
+  tab_general: 常规
+  tab_advanced: 高级
+  tab_ssl: SSL / TLS
+  tab_ssh: SSH 隧道
+  tab_notes: 备注
+  name: 连接名称
+  group: 分组
+  color: 颜色标记
+  host: 主机
+  port: 端口
+  username: 用户名
+  password: 密码
+  save_password: 保存密码至系统钥匙串
+  database: 默认数据库
+  sqlite_path: 数据库文件
+  sqlite_mode_existing: 打开已有 SQLite 文件
+  sqlite_mode_create: 新建 SQLite 数据库文件
+  browse: 浏览…
+  connect_timeout: 连接超时 (秒)
+  read_timeout: 读取超时 (秒)
+  charset: 字符集 / 编码
+  extra_params: 额外连接参数
+  ssl_enable: 启用 SSL / TLS
+  ssl_mode: SSL 模式
+  ssl_ca: CA 证书
+  ssl_cert: 客户端证书
+  ssl_key: 客户端私钥
+  ssh_enable: 使用 SSH 隧道
+  ssh_host: SSH 主机
+  ssh_port: SSH 端口
+  ssh_user: SSH 用户名
+  ssh_auth_method: 认证方式
+  ssh_auth_password: 密码认证
+  ssh_auth_key: 私钥认证
+  ssh_password: SSH 密码
+  ssh_key_path: 私钥路径
+  ssh_passphrase: 私钥密码短语
+  notes_placeholder: 可选连接备注信息…
+  test_connection: 测试连接
+  testing: 正在测试…
+  test_success: 连接成功（%{version}，耗时 %{ms} ms）。
+  test_failed: "连接失败：%{error}"
+  ask_password_title: 输入连接密码
+  ask_password_prompt: 请输入 %{name} 的访问密码
+  delete_confirm_title: 删除连接
+  delete_confirm_body: 确认删除连接“%{name}”及其保存的凭据？
+  new_group: 新建分组…
+  group_name_placeholder: 分组名称
+
+navigator:
+  search_placeholder: 筛选连接与对象…
+  filter_all: 全部
+  filter_active: 已连接
+  empty_title: 暂无数据库连接
+  empty_hint: 创建你的第一个数据库连接以开始工作。
+  cat_tables: 数据表
+  cat_views: 视图
+  cat_functions: 函数
+  cat_procedures: 存储过程
+  cat_triggers: 触发器
+  cat_events: 事件
+  cat_queries: 已保存查询
+  action_open_conn: 打开连接
+  action_close_conn: 关闭连接
+  action_edit_conn: 编辑连接…
+  action_duplicate_conn: 复制连接
+  action_delete_conn: 删除连接…
+  action_new_database: 新建数据库…
+  action_new_schema: 新建模式 (Schema)…
+  action_new_query: 新建查询
+  action_new_table: 新建表
+  action_open_table: 打开表
+  action_design_table: 设计表
+  action_open_designer: 设计对象
+  action_rename: 重命名…
+  action_duplicate_structure: 复制表结构
+  action_duplicate_data: 复制表结构与数据
+  action_empty_table: 清空表 (DELETE)
+  action_truncate_table: 截断表 (TRUNCATE)
+  action_drop_object: 删除对象…
+  action_maintain: 维护表…
+
+objects:
+  view_list: 列表
+  view_detail: 详细信息
+  col_name: 名称
+  col_rows: 行数
+  col_size: 数据大小
+  col_engine: 引擎
+  col_comment: 注释
+  col_updated: 更新时间
+  confirm_drop_title: 删除%{kind}
+  confirm_drop_body: 确认永久删除%{kind}“%{name}”？此操作无法撤销。
+  confirm_truncate_title: 截断表
+  confirm_truncate_body: 确认清空表“%{name}”中的全部记录？此操作无法撤销。
+
+inspector:
+  tab_general: 常规
+  tab_ddl: DDL
+  tab_fields: 字段
+  empty: 选择连接、数据表或字段以查看详细信息。
+  prop_dialect: 数据库引擎
+  prop_host: 主机地址
+  prop_version: 服务器版本
+  prop_database: 数据库
+  prop_schema: 模式
+  prop_name: 对象名称
+  prop_kind: 对象类型
+  prop_rows: 估计行数
+  prop_engine: 存储引擎
+  prop_collation: 排序规则
+  prop_comment: 注释
+  copy_ddl: 复制 DDL
+  no_ddl: 当前对象没有可用的 DDL 定义。
+
+grid:
+  where_placeholder: "WHERE 条件（如 status = 'active' AND id > 10）"
+  filter_wizard: 可视化筛选
+  add_condition: 添加条件
+  apply_filter: 应用筛选
+  clear_filter: 清除
+  add_row: 新增行
+  delete_rows: 删除选中行
+  set_null: 设为 NULL
+  copy_tsv: 复制为 TSV
+  copy_csv: 复制为 CSV
+  copy_json: 复制为 JSON
+  copy_insert: 复制为 INSERT SQL
+  page_info: "第 %{page} 页（%{from}–%{to} / 共 %{total} 行）"
+  page_info_unknown: "第 %{page} 页（%{from}–%{to} 行）"
+  prev_page: 上一页
+  next_page: 下一页
+  value_drawer_title: 单元格内容
+  value_format_text: 文本
+  value_format_json: JSON
+  value_format_hex: 十六进制
+  pending_changes_banner: "%{count} 处待提交更改"
+  apply_changes: 应用更改
+  discard_changes: 放弃更改
+  preview_changes_title: 预览待执行 SQL
+  no_primary_key_warning: 当前表无主键，编辑将受限或仅支持只读浏览。
+  null_label: "NULL"
+
+query:
+  untitled: 未命名查询
+  run: 运行
+  run_selected: 运行选中
+  run_all: 运行全部
+  cancel: 取消
+  explain: 执行计划
+  format: 格式化
+  save_query: 保存查询
+  tx_autocommit: 自动提交
+  tx_manual: 手动事务
+  tx_begin: 开启事务
+  tx_commit: 提交
+  tx_rollback: 回滚
+  tab_results: "结果 %{index}"
+  tab_messages: 消息
+  tab_explain: 执行计划
+  tab_history: 历史日志
+  tab_snippets: 代码片段
+  affected_rows: "影响 %{count} 行，耗时 %{ms} ms"
+  query_returned: "返回 %{count} 行，耗时 %{ms} ms"
+  query_cancelled: 查询已取消。
+  no_history: 暂无 SQL 执行历史记录。
+  new_snippet: 新建片段
+  insert_snippet: 插入
+
+designer:
+  table_title_new: 新建表
+  table_title_edit: "设计表：%{name}"
+  tab_columns: 字段
+  tab_indexes: 索引
+  tab_foreign_keys: 外键
+  tab_checks: 检查约束
+  tab_triggers: 触发器
+  tab_options: 表选项
+  tab_sql_preview: SQL 预览
+  col_name: 字段名
+  col_type: 数据类型
+  col_length: 长度
+  col_nullable: 允许空值
+  col_pk: 主键
+  col_auto_inc: 自增
+  col_default: 默认值
+  col_comment: 注释
+  add_column: 添加字段
+  move_up: 上移
+  move_down: 下移
+  idx_name: 索引名
+  idx_columns: 字段列表
+  idx_unique: 唯一索引
+  idx_method: 索引方法
+  add_index: 添加索引
+  fk_name: 外键名
+  fk_columns: 本表字段
+  fk_ref_table: 关联表
+  fk_ref_columns: 关联字段
+  fk_on_update: 更新时
+  fk_on_delete: 删除时
+  add_fk: 添加外键
+  check_name: 约束名
+  check_expr: 表达式
+  add_check: 添加检查约束
+  trigger_name: 触发器名
+  trigger_timing: 触发时机
+  trigger_event: 触发事件
+  trigger_body: 触发体
+  add_trigger: 添加触发器
+  table_name_label: 表名
+  table_engine_label: 存储引擎
+  table_charset_label: 字符集
+  table_comment_label: 表注释
+  no_ddl_changes: 未检测到结构变更。
+  sqlite_rebuild_notice: 此变更需要通过 SQLite 事务安全重建表来执行。
+  object_designer_title: "设计%{kind}：%{name}"
+  object_new_title: "新建%{kind}"
+
+maintenance:
+  title: "维护表：%{name}"
+  action_analyze: 分析表 (ANALYZE)
+  action_optimize: 优化表 (OPTIMIZE)
+  action_check: 检查表 (CHECK)
+  action_repair: 修复表 (REPAIR)
+  action_vacuum: 清理压缩 (VACUUM)
+  action_reindex: 重建索引 (REINDEX)
+  action_integrity: 完整性检查
+  run_selected: 执行所选维护操作
+  output_title: 执行输出
+  create_db_title: 新建数据库
+  create_schema_title: 新建模式 (Schema)
+  db_name: 数据库名称
+  schema_name: 模式名称
+  charset: 字符集
+  collation: 排序规则
+  owner: 所有者

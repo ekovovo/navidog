@@ -1,0 +1,75 @@
+import { Text, View } from "nsh";
+import { Command as BaseCommand, Dialog as BaseDialog, type CommandItem } from "nsh/base";
+import { Icon } from "./Icon";
+
+export interface CommandDialogProps {
+  open: boolean;
+  onClose: () => void;
+  items: CommandItem[];
+  placeholder: string;
+  accessibilityLabel: string;
+  emptyText: string;
+  onSelect: (id: string) => void;
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  testID?: string;
+}
+
+/** Keyboard-driven command / quick-open modal wrapping `nsh/base` Dialog + Command. */
+export function CommandDialog(props: CommandDialogProps) {
+  return (
+    <BaseDialog
+      open={props.open}
+      testID={props.testID}
+      animation="fade"
+      accessibilityLabel={props.accessibilityLabel}
+      closeOnEscape
+      closeOnBackdropPress
+      onOpenChange={({ open }) => {
+        if (!open) props.onClose();
+      }}
+      backdropClass="flex-1 items-center pt-20 bg-foreground/20"
+      class="w-[540px] max-h-[440px] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl"
+    >
+      <BaseCommand
+        items={props.items}
+        query={props.query}
+        onQueryChange={({ query }) => props.onQueryChange?.(query)}
+        placeholder={props.placeholder}
+        accessibilityLabel={props.accessibilityLabel}
+        autoFocus
+        onSelect={({ id }) => {
+          props.onSelect(id);
+          props.onClose();
+        }}
+        onCancel={props.onClose}
+        searchBarClass="h-11 flex-row items-center gap-2 border-b border-border px-3"
+        searchPrefix={<Icon name="search" size={15} tone="muted-foreground" />}
+        searchClass="flex-1 bg-transparent text-sm text-popover-foreground placeholder:text-muted-foreground"
+        listClass="max-h-[360px] p-1.5"
+        groupClass="px-2.5 pt-2 pb-1 text-[11px] font-medium text-muted-foreground"
+        itemClass="group h-8 flex-row items-center justify-between rounded-(--radius) px-2.5 transition-colors duration-120 hover:bg-accent focus:bg-accent disabled:opacity-40"
+        separatorClass="my-1 h-px bg-border"
+        renderItem={(entry) => (
+          <View class="flex-1 flex-row items-center justify-between gap-2">
+            <Text class="truncate text-xs font-medium text-popover-foreground">
+              {entry.label}
+            </Text>
+            <If when={entry.shortcut}>
+              {(shortcut) => (
+                <View class="rounded bg-muted px-1.5 py-0.5">
+                  <Text class="text-[10px] text-muted-foreground">{shortcut()}</Text>
+                </View>
+              )}
+            </If>
+          </View>
+        )}
+        empty={
+          <View class="items-center justify-center py-8">
+            <Text class="text-xs text-muted-foreground">{props.emptyText}</Text>
+          </View>
+        }
+      />
+    </BaseDialog>
+  );
+}

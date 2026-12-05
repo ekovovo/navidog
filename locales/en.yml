@@ -1,0 +1,383 @@
+app:
+  name: Navidog
+  tagline: Native database workbench for MySQL, PostgreSQL, and SQLite
+  ready: Ready
+  loading: Loading…
+  no_connection: No connection selected
+  welcome_title: Welcome to Navidog
+  welcome_subtitle: Connect to MySQL, PostgreSQL, or SQLite to browse schemas, edit tables, and run SQL queries.
+  new_connection_cta: New Connection
+  open_sqlite_cta: Open SQLite File
+  quick_shortcuts_title: Keyboard Shortcuts
+
+menu:
+  file: File
+  edit: Edit
+  view: View
+  query: Query
+  tools: Tools
+  help: Help
+  new_connection: New Connection…
+  new_query: New Query
+  new_table: New Table…
+  refresh: Refresh
+  close_tab: Close Tab
+  settings: Settings…
+  check_updates: Check for Updates…
+  about: About Navidog
+  toggle_sidebar: Toggle Sidebar
+  toggle_inspector: Toggle Inspector
+  command_palette: Command Palette…
+  quick_open: Quick Open Object…
+  run_query: Run Current / Selected
+  run_all: Run All Statements
+  explain_query: Explain Query
+  format_sql: Format SQL
+
+common:
+  ok: OK
+  cancel: Cancel
+  save: Save
+  apply: Apply
+  discard: Discard
+  delete: Delete
+  confirm: Confirm
+  close: Close
+  edit: Edit
+  duplicate: Duplicate
+  rename: Rename
+  refresh: Refresh
+  search: Search
+  filter: Filter
+  clear: Clear
+  copy: Copy
+  paste: Paste
+  add: Add
+  remove: Remove
+  back: Back
+  next: Next
+  yes: Yes
+  no: No
+  none: None
+  name: Name
+  type: Type
+  value: Value
+  comment: Comment
+  preview_sql: Preview SQL
+  no_results: No matching items
+  error_title: Operation Failed
+  unsaved_changes: Unsaved changes
+
+shell:
+  sidebar_title: Connections
+  inspector_title: Inspector
+  no_tabs_title: No open editors
+  no_tabs_hint: Double-click a table in the sidebar, or press %{shortcut} to jump to any object.
+  status_connected: Connected
+  status_disconnected: Disconnected
+  status_connecting: Connecting…
+  status_rows: "%{count} rows"
+  status_elapsed: "%{ms} ms"
+  status_changes: "%{count} pending changes"
+
+command:
+  palette_placeholder: Type a command…
+  quick_open_placeholder: Jump to connection, table, view, or query…
+  group_navigation: Navigation
+  group_actions: Actions
+  group_appearance: Appearance
+  group_objects: Objects
+  cmd_new_connection: New Connection
+  cmd_new_query: New SQL Query
+  cmd_toggle_sidebar: Toggle Navigation Sidebar
+  cmd_toggle_inspector: Toggle Inspector Pane
+  cmd_open_settings: Open Settings
+  cmd_check_updates: Check for Updates
+  cmd_theme_light: Switch Appearance to Light
+  cmd_theme_dark: Switch Appearance to Dark
+  cmd_theme_system: Switch Appearance to System
+  cmd_lang_en: Switch Language to English
+  cmd_lang_zh: Switch Language to Simplified Chinese
+
+settings:
+  title: Settings
+  tab_general: General
+  tab_editor: Editor & Grid
+  tab_updates: Updates
+  tab_about: About
+  appearance: Appearance
+  appearance_system: System
+  appearance_light: Light
+  appearance_dark: Dark
+  accent_color: Accent Color
+  accent_blue: Blue
+  accent_indigo: Indigo
+  accent_graphite: Graphite
+  accent_emerald: Emerald
+  language: Language
+  language_system: Follow System
+  language_en: English
+  language_zh: 简体中文
+  page_size: Default Page Size
+  editor_font_size: Editor Font Size
+  grid_font_size: Grid Font Size
+  auto_commit: Auto-commit in new query tabs
+  update_channel: Release Channel
+  channel_stable: Stable
+  channel_nightly: Nightly (Pre-release)
+  auto_check_updates: Check for updates automatically on startup
+  check_now: Check Now
+  update_up_to_date: You are up to date (v%{version}).
+  update_available: Version %{version} is available.
+  update_downloading: Downloading update (%{percent}%)…
+  update_ready_restart: Update downloaded and ready to install.
+  install_and_restart: Install & Restart
+  install_on_quit: Install on Quit
+  update_dev_notice: Auto-updates are disabled in development runs.
+  update_failed: "Update check failed: %{error}"
+  version_label: Version %{version} (Build %{build})
+
+connection:
+  title_new: New Connection
+  title_edit: Edit Connection
+  select_dialect: Choose Database Engine
+  import_uri: Import from URI
+  uri_placeholder: "mysql://user:pass@host:3306/db or postgres://..."
+  parse_uri: Parse URI
+  tab_general: General
+  tab_advanced: Advanced
+  tab_ssl: SSL / TLS
+  tab_ssh: SSH Tunnel
+  tab_notes: Notes
+  name: Connection Name
+  group: Group
+  color: Color Tag
+  host: Host
+  port: Port
+  username: Username
+  password: Password
+  save_password: Save password in system keychain
+  database: Database
+  sqlite_path: Database File
+  sqlite_mode_existing: Existing SQLite File
+  sqlite_mode_create: Create New SQLite File
+  browse: Browse…
+  connect_timeout: Connect Timeout (s)
+  read_timeout: Read Timeout (s)
+  charset: Charset / Encoding
+  extra_params: Extra Parameters
+  ssl_enable: Enable SSL / TLS
+  ssl_mode: SSL Mode
+  ssl_ca: CA Certificate
+  ssl_cert: Client Certificate
+  ssl_key: Client Private Key
+  ssh_enable: Use SSH Tunnel
+  ssh_host: SSH Host
+  ssh_port: SSH Port
+  ssh_user: SSH Username
+  ssh_auth_method: Authentication
+  ssh_auth_password: Password
+  ssh_auth_key: Private Key
+  ssh_password: SSH Password
+  ssh_key_path: Private Key Path
+  ssh_passphrase: Key Passphrase
+  notes_placeholder: Optional notes for this connection…
+  test_connection: Test Connection
+  testing: Testing…
+  test_success: Connection succeeded (%{version}, %{ms} ms).
+  test_failed: "Connection failed: %{error}"
+  ask_password_title: Enter Password
+  ask_password_prompt: Enter password for %{name}
+  delete_confirm_title: Delete Connection
+  delete_confirm_body: Remove connection "%{name}" and its saved credentials?
+  new_group: New Group…
+  group_name_placeholder: Group name
+
+navigator:
+  search_placeholder: Filter connections & objects…
+  filter_all: All
+  filter_active: Active
+  empty_title: No connections yet
+  empty_hint: Create your first database connection to get started.
+  cat_tables: Tables
+  cat_views: Views
+  cat_functions: Functions
+  cat_procedures: Procedures
+  cat_triggers: Triggers
+  cat_events: Events
+  cat_queries: Saved Queries
+  action_open_conn: Open Connection
+  action_close_conn: Close Connection
+  action_edit_conn: Edit Connection…
+  action_duplicate_conn: Duplicate Connection
+  action_delete_conn: Delete Connection…
+  action_new_database: New Database…
+  action_new_schema: New Schema…
+  action_new_query: New Query
+  action_new_table: New Table
+  action_open_table: Open Table
+  action_design_table: Design Table
+  action_open_designer: Design Object
+  action_rename: Rename…
+  action_duplicate_structure: Duplicate Structure
+  action_duplicate_data: Duplicate Structure & Data
+  action_empty_table: Empty Table (DELETE)
+  action_truncate_table: Truncate Table
+  action_drop_object: Drop Object…
+  action_maintain: Maintain Table…
+
+objects:
+  view_list: List
+  view_detail: Details
+  col_name: Name
+  col_rows: Rows
+  col_size: Data Size
+  col_engine: Engine
+  col_comment: Comment
+  col_updated: Updated
+  confirm_drop_title: Drop %{kind}
+  confirm_drop_body: Permanently drop %{kind} "%{name}"? This cannot be undone.
+  confirm_truncate_title: Truncate Table
+  confirm_truncate_body: Remove all rows from "%{name}"? This cannot be undone.
+
+inspector:
+  tab_general: General
+  tab_ddl: DDL
+  tab_fields: Fields
+  empty: Select a connection, table, or column to inspect details.
+  prop_dialect: Engine
+  prop_host: Host
+  prop_version: Server Version
+  prop_database: Database
+  prop_schema: Schema
+  prop_name: Object Name
+  prop_kind: Kind
+  prop_rows: Estimated Rows
+  prop_engine: Storage Engine
+  prop_collation: Collation
+  prop_comment: Comment
+  copy_ddl: Copy DDL
+  no_ddl: No DDL available for this item.
+
+grid:
+  where_placeholder: "WHERE clause (e.g. status = 'active' AND id > 10)"
+  filter_wizard: Filter Wizard
+  add_condition: Add Condition
+  apply_filter: Apply
+  clear_filter: Clear
+  add_row: Add Row
+  delete_rows: Delete Selected
+  set_null: Set NULL
+  copy_tsv: Copy as TSV
+  copy_csv: Copy as CSV
+  copy_json: Copy as JSON
+  copy_insert: Copy as INSERT SQL
+  page_info: "Page %{page} (%{from}–%{to} of %{total})"
+  page_info_unknown: "Page %{page} (%{from}–%{to})"
+  prev_page: Previous Page
+  next_page: Next Page
+  value_drawer_title: Cell Value
+  value_format_text: Text
+  value_format_json: JSON
+  value_format_hex: Hex
+  pending_changes_banner: "%{count} staged change(s)"
+  apply_changes: Apply Changes
+  discard_changes: Discard
+  preview_changes_title: Review SQL Changes
+  no_primary_key_warning: Read-only or limited editing because this table has no primary key.
+  null_label: "NULL"
+
+query:
+  untitled: Untitled Query
+  run: Run
+  run_selected: Run Selected
+  run_all: Run All
+  cancel: Cancel
+  explain: Explain
+  format: Format
+  save_query: Save Query
+  tx_autocommit: Auto-commit
+  tx_manual: Manual Tx
+  tx_begin: Begin
+  tx_commit: Commit
+  tx_rollback: Rollback
+  tab_results: "Result %{index}"
+  tab_messages: Messages
+  tab_explain: Explain
+  tab_history: History
+  tab_snippets: Snippets
+  affected_rows: "%{count} row(s) affected in %{ms} ms"
+  query_returned: "Returned %{count} row(s) in %{ms} ms"
+  query_cancelled: Query cancelled.
+  no_history: No executed SQL history yet.
+  new_snippet: New Snippet
+  insert_snippet: Insert
+
+designer:
+  table_title_new: New Table
+  table_title_edit: "Design: %{name}"
+  tab_columns: Columns
+  tab_indexes: Indexes
+  tab_foreign_keys: Foreign Keys
+  tab_checks: Checks
+  tab_triggers: Triggers
+  tab_options: Options
+  tab_sql_preview: SQL Preview
+  col_name: Column Name
+  col_type: Data Type
+  col_length: Length
+  col_nullable: Nullable
+  col_pk: Primary Key
+  col_auto_inc: Auto Inc
+  col_default: Default
+  col_comment: Comment
+  add_column: Add Column
+  move_up: Move Up
+  move_down: Move Down
+  idx_name: Index Name
+  idx_columns: Columns
+  idx_unique: Unique
+  idx_method: Method
+  add_index: Add Index
+  fk_name: Constraint Name
+  fk_columns: Columns
+  fk_ref_table: Referenced Table
+  fk_ref_columns: Referenced Columns
+  fk_on_update: On Update
+  fk_on_delete: On Delete
+  add_fk: Add Foreign Key
+  check_name: Check Name
+  check_expr: Expression
+  add_check: Add Check
+  trigger_name: Trigger Name
+  trigger_timing: Timing
+  trigger_event: Event
+  trigger_body: Body
+  add_trigger: Add Trigger
+  table_name_label: Table Name
+  table_engine_label: Engine
+  table_charset_label: Charset
+  table_comment_label: Table Comment
+  no_ddl_changes: No schema changes detected.
+  sqlite_rebuild_notice: This alteration requires a transactional SQLite table rebuild.
+  object_designer_title: "Design %{kind}: %{name}"
+  object_new_title: "New %{kind}"
+
+maintenance:
+  title: "Maintain Table: %{name}"
+  action_analyze: Analyze Table
+  action_optimize: Optimize Table
+  action_check: Check Table
+  action_repair: Repair Table
+  action_vacuum: Vacuum
+  action_reindex: Reindex
+  action_integrity: Integrity Check
+  run_selected: Run Selected Action
+  output_title: Execution Output
+  create_db_title: Create Database
+  create_schema_title: Create Schema
+  db_name: Database Name
+  schema_name: Schema Name
+  charset: Character Set
+  collation: Collation
+  owner: Owner
