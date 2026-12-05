@@ -304,6 +304,7 @@ inspector:
   prop_collation: Collation
   prop_comment: Comment
   copy_ddl: Copy DDL
+  toggle_wrap: Toggle Word Wrap
   no_ddl: No DDL available for this item.
 
 grid:

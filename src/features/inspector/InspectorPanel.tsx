@@ -34,6 +34,7 @@ function iconForTarget(kind: string): IconName {
 export function InspectorPanel() {
   const activeTab = signal<"general" | "ddl" | "fields">("general");
   const copied = signal(false);
+  const ddlWrap = signal(true);
 
   const target = () => inspectorTarget();
   const conn = () => getConnectionById(target()?.connectionId);
@@ -143,13 +144,23 @@ export function InspectorPanel() {
               <View class="flex-1">
                 <View class="flex-row items-center justify-between border-b border-hairline px-3 py-1">
                   <Text class="text-[11px] text-muted-foreground">{t("inspector.tab_ddl")}</Text>
-                  <IconButton
-                    icon={copied() ? "check" : "copy"}
-                    size="xs"
-                    accessibilityLabel={t("inspector.copy_ddl")}
-                    tooltip={t("inspector.copy_ddl")}
-                    onPress={copyDdl}
-                  />
+                  <View class="flex-row items-center gap-0.5">
+                    <IconButton
+                      icon="wrap-text"
+                      size="xs"
+                      variant={ddlWrap() ? "secondary" : "ghost"}
+                      accessibilityLabel={t("inspector.toggle_wrap")}
+                      tooltip={t("inspector.toggle_wrap")}
+                      onPress={() => ddlWrap.update((v) => !v)}
+                    />
+                    <IconButton
+                      icon={copied() ? "check" : "copy"}
+                      size="xs"
+                      accessibilityLabel={t("inspector.copy_ddl")}
+                      tooltip={t("inspector.copy_ddl")}
+                      onPress={copyDdl}
+                    />
+                  </View>
                 </View>
                 <If when={Boolean(item().loading) && !item().ddl}>
                   <LoadingOverlay label={t("app.loading")} />
@@ -161,6 +172,7 @@ export function InspectorPanel() {
                       language="sql"
                       readOnly
                       lineNumbers={false}
+                      softWrap={ddlWrap()}
                       class="flex-1"
                     />
                   )}

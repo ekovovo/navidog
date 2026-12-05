@@ -304,6 +304,7 @@ inspector:
   prop_collation: 排序规则
   prop_comment: 注释
   copy_ddl: 复制 DDL
+  toggle_wrap: 切换自动换行
   no_ddl: 当前对象没有可用的 DDL 定义。
 
 grid:

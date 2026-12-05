@@ -54,6 +54,7 @@ import {
   Terminal,
   Trash2,
   TriangleAlert,
+  WrapText,
   Wrench,
   X,
   Zap,
@@ -115,6 +116,7 @@ export type IconName =
   | "monitor"
   | "globe"
   | "palette"
+  | "wrap-text"
   | "mysql"
   | "postgres"
   | "sqlite";
@@ -175,6 +177,7 @@ const LUCIDE_MAP: Record<IconName, string> = {
   monitor: Monitor,
   globe: Globe,
   palette: Palette,
+  "wrap-text": WrapText,
   // Distinct database engine glyphs drawn from Lucide
   mysql: Database,
   postgres: Server,
