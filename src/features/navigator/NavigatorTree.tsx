@@ -25,6 +25,7 @@ import {
   ensureObjectsLoaded,
   ensureSchemasLoaded,
   getConnectionById,
+  groups,
   inspectObject,
   loadingScopes,
   objectsByScope,
@@ -223,7 +224,7 @@ export function NavigatorTree() {
       class="flex-1 bg-transparent"
       onContextMenu={(e) => openMenu(undefined, e.pagePosition)}
     >
-      <If when={connections().length > 0}>
+      <If when={connections().length > 0 || groups().length > 0}>
         <NavTree
           items={treeItems()}
           expanded={expanded()}
@@ -240,11 +241,12 @@ export function NavigatorTree() {
             const nodeBusy = () => isNodeLoading(meta);
             return (
               <View
-                class="flex-1 flex-row items-center gap-1.5"
-                style={{ paddingLeft: indent }}
+                testID={entry.id}
+                class="h-[27px] w-full flex-row items-center gap-1.5 px-1.5"
+                style={{ paddingLeft: indent + 6 }}
                 onContextMenu={(e) => {
                   selected.set(entry.id);
-                  openMenu(meta, e.pagePosition);
+                  openMenu(metaMap.get(entry.id) ?? meta, e.pagePosition);
                 }}
               >
                 <If when={entry.folder}>
@@ -287,7 +289,7 @@ export function NavigatorTree() {
         />
       </If>
 
-      <If when={connections().length === 0}>
+      <If when={connections().length === 0 && groups().length === 0}>
         <View class="flex-1 items-center justify-center gap-2 px-5">
           <Icon name="database" size={22} tone="muted-foreground" />
           <Text class="text-center text-xs text-muted-foreground">
@@ -406,10 +408,12 @@ export function NavigatorTree() {
           const act = pendingConfirm();
           if (!act) return;
           confirmBusy.set(true);
-          void Promise.resolve(act.run()).finally(() => {
-            confirmBusy.set(false);
-            pendingConfirm.set(null);
-          });
+          void Promise.resolve()
+            .then(() => act.run())
+            .finally(() => {
+              confirmBusy.set(false);
+              pendingConfirm.set(null);
+            });
         }}
         title={pendingConfirm()?.title ?? ""}
         body={pendingConfirm()?.body ?? ""}
