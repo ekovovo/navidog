@@ -87,6 +87,11 @@ shell:
   status_rows: "%{count} rows"
   status_elapsed: "%{ms} ms"
   status_changes: "%{count} pending changes"
+  tab_disconnected_title: Connection is not open
+  tab_disconnected_desc: 'Connect to "%{connection}" to open "%{target}".'
+  tab_connection_missing_title: Connection not found
+  tab_connection_missing_desc: 'The connection for "%{target}" was removed.'
+  tab_connect_cta: Connect
 
 command:
   palette_placeholder: Type a command…

@@ -87,6 +87,11 @@ shell:
   status_rows: "%{count} 行"
   status_elapsed: "%{ms} ms"
   status_changes: "%{count} 处待提交更改"
+  tab_disconnected_title: 连接尚未打开
+  tab_disconnected_desc: "请先连接「%{connection}」以打开「%{target}」。"
+  tab_connection_missing_title: 连接不存在
+  tab_connection_missing_desc: "「%{target}」所属的连接已被删除。"
+  tab_connect_cta: 打开连接
 
 command:
   palette_placeholder: 输入命令名称…

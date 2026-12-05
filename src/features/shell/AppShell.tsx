@@ -1,7 +1,15 @@
 import { cleanup, platform, Text, View, type JSX } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { t } from "nsh/i18n";
-import { DockWorkspace, Icon, IconButton, LoadingIndicator, type IconName } from "../../components";
+import {
+  Button,
+  DockWorkspace,
+  EmptyState,
+  Icon,
+  IconButton,
+  LoadingIndicator,
+  type IconName,
+} from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
 import { bindDesktopMenu, bindGlobalShortcuts, registerGlobalActionHandlers } from "../../lib/shortcuts";
 import {
@@ -9,6 +17,8 @@ import {
   activeDatabase,
   connectedStatus,
   connectingIds,
+  connections,
+  connectToConnection,
   loadConnectionStore,
   loadingScopes,
   openQueryTabForConnection,
@@ -86,9 +96,79 @@ function tabIcon(tab: WorkspaceTab): IconName {
 }
 
 /** Keeps tab titles crisp without leaving trailing whitespace from CSS max-width ellipsis. */
-function formatTabLabel(title: string, maxChars = 24): string {
+function formatTabLabel(title: string, maxChars = 20): string {
   if (title.length <= maxChars) return title;
-  return `${title.slice(0, maxChars - 1)}…`;
+  return `${title.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/**
+ * Guards restored connection-dependent tabs while their connection is offline:
+ * avoids firing disconnected RPC errors on startup and auto-mounts the tab as
+ * soon as the connection opens (from this CTA or from the sidebar).
+ */
+function ConnectedTabGate(props: { tab: WorkspaceTab; children: JSX.Element }) {
+  const conn = () => connections().find((c) => c.id === props.tab.connectionId);
+  const isConnected = () => Boolean(conn() && connectedStatus()[conn()!.id]);
+  const isConnecting = () => Boolean(conn() && connectingIds()[conn()!.id]);
+  const targetLabel = () => props.tab.objectName ?? props.tab.title;
+
+  return (
+    <If
+      when={isConnected()}
+      else={
+        <If
+          when={conn()}
+          else={
+            <EmptyState
+              showMark
+              title={t("shell.tab_connection_missing_title")}
+              description={t("shell.tab_connection_missing_desc", { target: targetLabel() })}
+              action={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  label={t("menu.close_tab")}
+                  onPress={() => closeWorkspaceTab(props.tab.id)}
+                />
+              }
+            />
+          }
+        >
+          {(c) => (
+            <EmptyState
+              showMark
+              title={t("shell.tab_disconnected_title")}
+              description={t("shell.tab_disconnected_desc", {
+                connection: c().name,
+                target: targetLabel(),
+              })}
+              action={
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="link"
+                    busy={isConnecting()}
+                    disabled={isConnecting()}
+                    label={isConnecting() ? t("app.connecting") : t("shell.tab_connect_cta")}
+                    onPress={() => void connectToConnection(c().id)}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    label={t("menu.close_tab")}
+                    onPress={() => closeWorkspaceTab(props.tab.id)}
+                  />
+                </View>
+              }
+            />
+          )}
+        </If>
+      }
+    >
+      {props.children}
+    </If>
+  );
 }
 
 /** Reactive pinned Objects tab content — swaps seamlessly between WelcomeSurface and ObjectListView. */
@@ -303,13 +383,23 @@ export function AppShell(props: AppShellSlots) {
                       {tab.dirty && <View class="size-1.5 rounded-full bg-primary" />}
                     </>
                   )}
-                  <IconButton
-                    icon="x"
-                    size="xs"
-                    accessibilityLabel={t("menu.close_tab")}
-                    onPress={() => closeWorkspaceTab(dockTab.panel)}
-                    class="size-4 rounded-[4px]"
-                  />
+                  <View
+                    class="shrink-0"
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onTouchMove={(e) => e.stopPropagation()}
+                    onStartShouldSetResponder={() => true}
+                    onResponderTerminationRequest={() => false}
+                  >
+                    <IconButton
+                      icon="x"
+                      iconSize={11}
+                      size="xs"
+                      hitSlop={4}
+                      accessibilityLabel={t("menu.close_tab")}
+                      onPress={() => closeWorkspaceTab(dockTab.panel)}
+                      class="size-5 shrink-0 rounded-[4px]"
+                    />
+                  </View>
                 </View>
               );
             }}
@@ -322,17 +412,37 @@ export function AppShell(props: AppShellSlots) {
               if (props.renderTabContent) return props.renderTabContent(tab);
               switch (tab.kind) {
                 case "objects":
-                  return <ObjectListView tab={tab} />;
+                  return (
+                    <ConnectedTabGate tab={tab}>
+                      <ObjectListView tab={tab} />
+                    </ConnectedTabGate>
+                  );
                 case "table":
-                  return <TableViewer tab={tab} />;
+                  return (
+                    <ConnectedTabGate tab={tab}>
+                      <TableViewer tab={tab} />
+                    </ConnectedTabGate>
+                  );
                 case "query":
                   return <QueryWorkbench tab={tab} />;
                 case "table-designer":
-                  return <TableDesigner tab={tab} />;
+                  return (
+                    <ConnectedTabGate tab={tab}>
+                      <TableDesigner tab={tab} />
+                    </ConnectedTabGate>
+                  );
                 case "object-designer":
-                  return <ObjectDdlDesigner tab={tab} />;
+                  return (
+                    <ConnectedTabGate tab={tab}>
+                      <ObjectDdlDesigner tab={tab} />
+                    </ConnectedTabGate>
+                  );
                 case "maintenance":
-                  return <MaintenanceView tab={tab} />;
+                  return (
+                    <ConnectedTabGate tab={tab}>
+                      <MaintenanceView tab={tab} />
+                    </ConnectedTabGate>
+                  );
               }
             }}
           />

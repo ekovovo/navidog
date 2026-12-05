@@ -104,6 +104,7 @@ export function Button(props: AppButtonProps) {
 
 export interface IconButtonProps extends Omit<BaseButtonProps, "children" | "accessibilityLabel"> {
   icon: IconName;
+  iconSize?: number;
   accessibilityLabel: string;
   tooltip?: string;
   size?: ButtonSize;
@@ -122,6 +123,7 @@ const ICON_BTN_SIZES: Record<ButtonSize, string> = {
 export function IconButton(props: IconButtonProps) {
   const [own, rest] = split(props, [
     "icon",
+    "iconSize",
     "accessibilityLabel",
     "tooltip",
     "size",
@@ -159,7 +161,7 @@ export function IconButton(props: IconButtonProps) {
       } ${own.class ?? ""}`}
       style={[{ borderCurve: "continuous" }, own.style ?? null]}
     >
-      <Icon name={own.icon} size={ICON_SIZES[size()] + 1} tone={tone()} />
+      <Icon name={own.icon} size={own.iconSize ?? ICON_SIZES[size()] + 1} tone={tone()} />
     </BaseButton>
   );
 }

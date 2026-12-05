@@ -117,4 +117,8 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   await app.waitFor("Save Query");
   await app.waitFor("Query Name");
   await app.press("Cancel");
+
+  // Clicking the tab title's × close button closes the tab cleanly
+  await app.press("label:Close Tab");
+  await app.waitUntil(() => app.layout("id:query-workbench") === null);
 });

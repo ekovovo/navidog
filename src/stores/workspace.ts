@@ -284,9 +284,14 @@ function removePanelFromCenter(node: DockNode, panelId: string): DockNode {
     const activeIndex = Math.max(0, Math.min(node.activeIndex ?? 0, Math.max(0, panels.length - 1)));
     return { ...node, panels, activeIndex };
   }
+  const updatedChildren = node.children.map((child) => removePanelFromCenter(child, panelId));
+  const nonEmpty = updatedChildren.filter(
+    (child) => child.type !== "tabs" || child.panels.length > 0,
+  );
+  const children = nonEmpty.length > 0 ? nonEmpty : updatedChildren.slice(0, 1);
   return {
     ...node,
-    children: node.children.map((child) => removePanelFromCenter(child, panelId)),
+    children,
   };
 }
 

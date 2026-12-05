@@ -23,7 +23,7 @@ import {
   type SortSpec,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
-import { connections } from "../../stores/connections";
+import { connectedStatus, connections } from "../../stores/connections";
 import { settings } from "../../stores/settings";
 import {
   activeTabId,
@@ -108,9 +108,14 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
   const isView = () => props.tab.objectKind === "view";
   const canEdit = () => !isView() && (hasPrimaryKey() || (pageData()?.columns.length ?? 0) > 0);
 
+  const isConnected = () => {
+    const c = conn();
+    return Boolean(c && connectedStatus()[c.id]);
+  };
+
   const loadPage = async () => {
     const c = conn();
-    if (!c) return;
+    if (!c || !connectedStatus()[c.id]) return;
     loading.set(true);
     errorMsg.set(null);
     try {
@@ -143,8 +148,9 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     }
   };
 
-  // Trigger initial load and reload on page / pageSize / sorts change
+  // Trigger initial load and reload when connection opens or query parameters change
   effect(() => {
+    if (!isConnected()) return;
     void page();
     void pageSize();
     void sorts();
