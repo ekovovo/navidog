@@ -8,6 +8,7 @@ members = [
   "crates/navidog-postgres",
   "crates/navidog-sql",
   "crates/navidog-schema",
+  "ext/navidog-data-table",
   "ext/navidog-native",
 ]
 

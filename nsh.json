@@ -14,6 +14,9 @@
   "dependencies": {
     "navidog-native": {
       "path": "ext/navidog-native"
+    },
+    "navidog-data-table": {
+      "path": "ext/navidog-data-table"
     }
   }
 }
