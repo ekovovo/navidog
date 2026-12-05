@@ -141,7 +141,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         database: props.tab.database ?? c.database ?? null,
         schema: props.tab.schema ?? null,
         table: tableName(),
-        page: page(),
+        page: Math.max(0, page() - 1),
         pageSize: pageSize(),
         rawWhere: appliedRawWhere().trim() || null,
         filters: appliedFilters().filter((f) => f.column.trim().length > 0),

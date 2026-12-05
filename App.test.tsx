@@ -1,6 +1,6 @@
 import { open, test } from "nsh/test";
 
-test("renders unified shell, opens settings, and toggles language", async () => {
+test("renders unified shell, opens settings, and checks update channels", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800 });
   await app.waitFor("Welcome to Navidog");
 
@@ -30,6 +30,37 @@ test("opens command palette and switches theme and language", async () => {
 
   await app.press("label:Command Palette…");
   await app.waitFor("id:command-palette");
+  await app.press("Switch Appearance to Dark");
+
+  await app.press("label:Command Palette…");
+  await app.waitFor("id:command-palette");
   await app.press("Switch Language to Simplified Chinese");
   await app.waitFor("欢迎使用 Navidog");
+});
+
+test("opens New Connection dialog and switches dialect tabs", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800 });
+  await app.waitFor("Welcome to Navidog");
+
+  await app.press("New Connection");
+  await app.waitFor("PostgreSQL");
+  await app.waitFor("Parse URI");
+  await app.waitFor("SSL / TLS");
+  await app.waitFor("SSH Tunnel");
+  await app.press("SQLite");
+  await app.waitFor("Database File");
+  await app.press("Cancel");
+});
+
+test("opens SQL Query Workbench with editor, transactions, and result tabs", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800 });
+  await app.waitFor("Welcome to Navidog");
+
+  await app.press("New SQL Query");
+  await app.waitFor("id:query-workbench");
+  await app.waitFor("Run All");
+  await app.waitFor("Messages");
+  await app.waitFor("Explain");
+  await app.waitFor("History");
+  await app.waitFor("Snippets");
 });

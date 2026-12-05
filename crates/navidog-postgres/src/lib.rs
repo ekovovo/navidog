@@ -1040,7 +1040,7 @@ mod tests {
             .connect(
                 &cfg,
                 &ConnectSecrets {
-                    db_password: Some("navidog".into()),
+                    db_password: Some("navidog_password".into()),
                     ssh_secret: None,
                 },
             )
@@ -1049,5 +1049,42 @@ mod tests {
         assert!(session.ping().await.is_ok());
         let schemas = session.list_schemas(None).await.unwrap();
         assert!(schemas.iter().any(|s| s.name == "public"));
+
+        session
+            .execute_sql(
+                None,
+                "DROP TABLE IF EXISTS public.navidog_it; CREATE TABLE public.navidog_it (id SERIAL PRIMARY KEY, name TEXT NOT NULL); INSERT INTO public.navidog_it (name) VALUES ('alpha'), ('beta');",
+            )
+            .await
+            .unwrap();
+        let meta = session
+            .describe_table(None, Some("public"), "navidog_it")
+            .await
+            .unwrap();
+        assert_eq!(meta.columns.len(), 2);
+        let page = session
+            .read_page(&TableReadRequest {
+                database: None,
+                schema: Some("public".into()),
+                table: "navidog_it".into(),
+                page: 0,
+                page_size: 10,
+                raw_where: None,
+                filters: vec![],
+                filter_combinator: navidog_db::FilterCombinator::And,
+                sorts: vec![],
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+        let maint = session
+            .maintain_table(None, Some("public"), "navidog_it", MaintenanceAction::Analyze)
+            .await
+            .unwrap();
+        assert!(maint.succeeded);
+        session
+            .drop_object(None, Some("public"), ObjectKind::Table, "navidog_it")
+            .await
+            .unwrap();
     }
 }

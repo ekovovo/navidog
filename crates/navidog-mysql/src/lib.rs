@@ -956,7 +956,67 @@ mod tests {
             .connect(
                 &cfg,
                 &ConnectSecrets {
-                    db_password: Some("navidog".into()),
+                    db_password: Some("root_password".into()),
+                    ssh_secret: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(session.ping().await.is_ok());
+        let dbs = session.list_databases().await.unwrap();
+        assert!(dbs.iter().any(|d| d.name == "navidog_test"));
+
+        session
+            .execute_sql(
+                Some("navidog_test"),
+                "DROP TABLE IF EXISTS navidog_it; CREATE TABLE navidog_it (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64) NOT NULL); INSERT INTO navidog_it (name) VALUES ('alpha'), ('beta');",
+            )
+            .await
+            .unwrap();
+        let meta = session
+            .describe_table(Some("navidog_test"), None, "navidog_it")
+            .await
+            .unwrap();
+        assert_eq!(meta.columns.len(), 2);
+        let page = session
+            .read_page(&TableReadRequest {
+                database: Some("navidog_test".into()),
+                schema: None,
+                table: "navidog_it".into(),
+                page: 0,
+                page_size: 10,
+                raw_where: None,
+                filters: vec![],
+                filter_combinator: navidog_db::FilterCombinator::And,
+                sorts: vec![],
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+        let maint = session
+            .maintain_table(Some("navidog_test"), None, "navidog_it", MaintenanceAction::Analyze)
+            .await
+            .unwrap();
+        assert!(maint.succeeded);
+        session
+            .drop_object(Some("navidog_test"), None, ObjectKind::Table, "navidog_it")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker MariaDB instance from docker-compose.yml on localhost:13307"]
+    async fn live_mariadb_integration() {
+        let mut cfg = ConnectionConfig::new("Docker MariaDB", Dialect::MariaDb);
+        cfg.host = "127.0.0.1".into();
+        cfg.port = 13307;
+        cfg.username = "root".into();
+        cfg.database = Some("navidog_test".into());
+        let session = MySqlDriver
+            .connect(
+                &cfg,
+                &ConnectSecrets {
+                    db_password: Some("root_password".into()),
                     ssh_secret: None,
                 },
             )
