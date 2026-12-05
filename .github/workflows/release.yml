@@ -31,12 +31,14 @@ jobs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       release_title: ${{ steps.meta.outputs.release_title }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
+      matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            CHANNEL=release
             SEMVER="${GITHUB_REF_NAME#v}"
             echo "channel=release" >> "$GITHUB_OUTPUT"
             echo "version=${SEMVER}" >> "$GITHUB_OUTPUT"
@@ -44,6 +46,7 @@ jobs:
             echo "release_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
             echo "release_title=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
+            CHANNEL=nightly
             DATE_STAMP="$(date -u +'%Y%m%d')"
             BUILD_NUM="$(date -u +'%Y%m%d%H')"
             BASE_VER="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
@@ -54,6 +57,18 @@ jobs:
             echo "release_title=Nightly (${SHORT_SHA})" >> "$GITHUB_OUTPUT"
           fi
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          # Nightly skips the paid Intel macOS runner. Release tags still build it.
+          CHANNEL="$CHANNEL" python3 -c '
+          import json, os
+          rows = [
+              {"label": "macos-aarch64", "os": "macos-latest", "target": "macos", "rust_target": "aarch64-apple-darwin"},
+              {"label": "linux-x86_64", "os": "ubuntu-latest", "target": "linux", "rust_target": "x86_64-unknown-linux-gnu"},
+              {"label": "windows-x86_64", "os": "windows-latest", "target": "windows", "rust_target": "x86_64-pc-windows-msvc"},
+          ]
+          if os.environ["CHANNEL"] == "release":
+              rows.insert(1, {"label": "macos-x86_64", "os": "macos-15-intel", "target": "macos", "rust_target": "x86_64-apple-darwin"})
+          print("matrix=" + json.dumps(rows))
+          ' >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ needs.prepare.outputs.channel }} (${{ matrix.label }})
@@ -62,23 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: macos-aarch64
-            os: macos-latest
-            target: macos
-            rust_target: aarch64-apple-darwin
-          - label: macos-x86_64
-            os: macos-15-intel
-            target: macos
-            rust_target: x86_64-apple-darwin
-          - label: linux-x86_64
-            os: ubuntu-latest
-            target: linux
-            rust_target: x86_64-unknown-linux-gnu
-          - label: windows-x86_64
-            os: windows-latest
-            target: windows
-            rust_target: x86_64-pc-windows-msvc
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
