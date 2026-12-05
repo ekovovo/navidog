@@ -38,7 +38,7 @@ menu:
   quick_open: 快速跳转对象…
   run_query: 运行当前 / 选中语句
   run_all: 运行全部语句
-  explain_query: 解释执行计划
+  explain_query: 解释查询
   format_sql: 格式化 SQL
 
 common:
@@ -341,7 +341,7 @@ query:
   run_selected: 运行选中
   run_all: 运行全部
   cancel: 取消
-  explain: 执行计划
+  explain: 解释
   format: 格式化
   save_query: 保存查询
   save_as: 另存为...
@@ -356,7 +356,7 @@ query:
   tx_rollback: 回滚
   tab_results: "结果 %{index}"
   tab_messages: 消息
-  tab_explain: 执行计划
+  tab_explain: 解释
   tab_history: 历史日志
   tab_snippets: 代码片段
   affected_rows: "影响 %{count} 行，耗时 %{ms} ms"
