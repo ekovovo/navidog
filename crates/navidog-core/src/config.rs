@@ -163,6 +163,8 @@ pub struct ConnectionGroup {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
     pub collapsed: bool,
 }
 
@@ -171,6 +173,7 @@ impl ConnectionGroup {
         Self {
             id: Uuid::new_v4().to_string(),
             name: name.into(),
+            parent_id: None,
             collapsed: false,
         }
     }

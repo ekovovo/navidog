@@ -258,7 +258,7 @@ impl NavidogConfig {
         Ok(after < before)
     }
 
-    /// Creates or updates a connection group.
+    /// Creates or updates a connection group (rejecting cyclic `parent_id` chains).
     pub fn save_group(group_json: String) -> Result<String, String> {
         let store = ConfigStore::new(app_data_root());
         let mut group: ConnectionGroup =
@@ -266,8 +266,29 @@ impl NavidogConfig {
         if group.id.trim().is_empty() {
             group.id = Uuid::new_v4().to_string();
         }
-        let saved = group.clone();
         let mut groups = store.load_groups().map_err(|e| e.to_string())?;
+        // Guard against self-parenting or cycles when nesting groups.
+        if let Some(ref pid) = group.parent_id {
+            if pid == &group.id {
+                return Err("a group cannot be moved into itself".to_owned());
+            }
+            let mut cursor = Some(pid.as_str());
+            let mut steps = 0usize;
+            while let Some(cur) = cursor {
+                if cur == group.id {
+                    return Err("cannot create a cyclic group hierarchy".to_owned());
+                }
+                if steps > groups.len() {
+                    break;
+                }
+                steps += 1;
+                cursor = groups
+                    .iter()
+                    .find(|g| g.id == cur)
+                    .and_then(|g| g.parent_id.as_deref());
+            }
+        }
+        let saved = group.clone();
         if let Some(slot) = groups.iter_mut().find(|g| g.id == group.id) {
             *slot = group;
         } else {
@@ -277,17 +298,26 @@ impl NavidogConfig {
         to_json(&saved)
     }
 
-    /// Deletes a connection group and ungroups its connections.
+    /// Deletes a connection group and promotes its child groups & connections to its parent.
     pub fn delete_group(id: String) -> Result<bool, String> {
         let store = ConfigStore::new(app_data_root());
         let mut groups = store.load_groups().map_err(|e| e.to_string())?;
+        let deleted_parent = groups
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.parent_id.clone());
         let before = groups.len();
         groups.retain(|g| g.id != id);
+        for g in &mut groups {
+            if g.parent_id.as_deref() == Some(id.as_str()) {
+                g.parent_id = deleted_parent.clone();
+            }
+        }
         store.save_groups(&groups).map_err(|e| e.to_string())?;
         let mut conns = store.load_connections().map_err(|e| e.to_string())?;
         for c in &mut conns {
             if c.group_id.as_deref() == Some(id.as_str()) {
-                c.group_id = None;
+                c.group_id = deleted_parent.clone();
             }
         }
         store.save_connections(&conns).map_err(|e| e.to_string())?;

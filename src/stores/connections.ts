@@ -215,11 +215,60 @@ export function duplicateConnectionConfig(id: string): void {
   saveConnectionConfig(copy);
 }
 
-export function saveConnectionGroup(name: string, id = ""): void {
+export function saveConnectionGroup(
+  name: string,
+  id = "",
+  parentId?: string | null,
+): void {
   const trimmed = name.trim();
   if (!trimmed) return;
-  nativeApi.saveGroup({ id, name: trimmed });
+  const existing = id ? groups().find((g) => g.id === id) : undefined;
+  const resolvedParent = parentId !== undefined ? parentId : (existing?.parentId ?? null);
+  nativeApi.saveGroup({ id, name: trimmed, parentId: resolvedParent });
   loadConnectionStore();
+}
+
+export function isGroupDescendant(candidateId: string, ancestorId: string): boolean {
+  const all = groups();
+  let cur: string | null | undefined = candidateId;
+  const seen = new Set<string>();
+  while (cur) {
+    if (cur === ancestorId) return true;
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    cur = all.find((g) => g.id === cur)?.parentId ?? null;
+  }
+  return false;
+}
+
+export function groupPathLabel(groupId: string): string {
+  const all = groups();
+  const parts: string[] = [];
+  let cur: string | null | undefined = groupId;
+  const seen = new Set<string>();
+  while (cur) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const grp = all.find((g) => g.id === cur);
+    if (!grp) break;
+    parts.unshift(grp.name);
+    cur = grp.parentId ?? null;
+  }
+  return parts.join(" / ");
+}
+
+/** Moves an existing group into `parentId` (or to root when `null`), preventing cycles. */
+export function moveGroupToGroup(groupId: string, parentId: string | null): boolean {
+  const existing = groups().find((g) => g.id === groupId);
+  if (!existing) return false;
+  const current = existing.parentId ?? null;
+  if (current === parentId) return false;
+  if (parentId && (parentId === groupId || isGroupDescendant(parentId, groupId))) {
+    return false;
+  }
+  nativeApi.saveGroup({ ...existing, parentId });
+  loadConnectionStore();
+  return true;
 }
 
 export function removeConnectionGroup(id: string): void {

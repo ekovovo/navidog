@@ -46,10 +46,16 @@ export function NavigatorTree() {
   const filter = signal("");
   const expanded = signal<string[]>([]);
   const selected = signal<string | null>(null);
-  const groupModal = signal<{ open: boolean; id: string; name: string }>({
+  const groupModal = signal<{
+    open: boolean;
+    id: string;
+    name: string;
+    parentId?: string | null;
+  }>({
     open: false,
     id: "",
     name: "",
+    parentId: null,
   });
   const renameQueryModal = signal<{
     open: boolean;
@@ -197,7 +203,8 @@ export function NavigatorTree() {
 
   const openMenu = (meta: NodeMeta | undefined, pos: { x: number; y: number }) =>
     showNavigatorContextMenu(meta, pos, {
-      onOpenGroupModal: (id, name) => groupModal.set({ open: true, id, name }),
+      onOpenGroupModal: (id, name, parentId) =>
+        groupModal.set({ open: true, id, name, parentId }),
       onOpenRenameQueryModal: (connectionId, database, schema, oldName) =>
         renameQueryModal.set({
           open: true,
@@ -331,8 +338,9 @@ export function NavigatorTree() {
               size="sm"
               label={t("common.save")}
               onPress={() => {
-                saveConnectionGroup(groupModal().name, groupModal().id);
-                groupModal.set({ open: false, id: "", name: "" });
+                const gm = groupModal();
+                saveConnectionGroup(gm.name, gm.id, gm.id ? undefined : (gm.parentId ?? null));
+                groupModal.set({ open: false, id: "", name: "", parentId: null });
               }}
             />
           </View>

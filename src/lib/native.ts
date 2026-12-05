@@ -60,6 +60,7 @@ export interface ConnectionConfig {
 export interface ConnectionGroup {
   id: string;
   name: string;
+  parentId?: string | null;
   collapsed?: boolean;
 }
 

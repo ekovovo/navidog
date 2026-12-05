@@ -12,8 +12,11 @@ import {
   duplicateConnectionConfig,
   duplicateSavedQueryFile,
   getConnectionById,
+  groupPathLabel,
   groups,
+  isGroupDescendant,
   moveConnectionToGroup,
+  moveGroupToGroup,
   openDesignerTab,
   openEditConnectionDialog,
   openMaintenanceTab,
@@ -32,7 +35,7 @@ import { openCreateDatabaseDialog, openCreateSchemaDialog } from "../maintenance
 import type { NodeMeta, PendingConfirmAction } from "./navigatorTypes";
 
 export interface NavigatorMenuCallbacks {
-  onOpenGroupModal: (id: string, name: string) => void;
+  onOpenGroupModal: (id: string, name: string, parentId?: string | null) => void;
   onOpenRenameQueryModal: (
     connectionId: string,
     database: string,
@@ -69,10 +72,44 @@ export function showNavigatorContextMenu(
 
   if (meta.type === "group" && meta.groupId) {
     const gid = meta.groupId;
+    const grpObj = groups().find((g) => g.id === gid);
+    const validTargets = groups().filter((g) => g.id !== gid && !isGroupDescendant(g.id, gid));
     showContextMenu(
       [
         { label: t("app.new_connection_cta"), onSelect: openNewConnectionDialog },
+        { label: t("ctx.new_group"), onSelect: () => cb.onOpenGroupModal("", "", gid) },
         { type: "separator" },
+        validTargets.length > 0
+          ? {
+              label: t("ctx.move_to_group"),
+              submenu: [
+                ...validTargets.map((g) => ({
+                  label: groupPathLabel(g.id),
+                  checked: (grpObj?.parentId ?? null) === g.id,
+                  onSelect: () => {
+                    moveGroupToGroup(gid, g.id);
+                  },
+                })),
+                grpObj?.parentId ? { type: "separator" as const } : null,
+                grpObj?.parentId
+                  ? {
+                      label: t("ctx.remove_from_group"),
+                      onSelect: () => {
+                        moveGroupToGroup(gid, null);
+                      },
+                    }
+                  : null,
+              ],
+            }
+          : null,
+        grpObj?.parentId && validTargets.length === 0
+          ? {
+              label: t("ctx.remove_from_group"),
+              onSelect: () => {
+                moveGroupToGroup(gid, null);
+              },
+            }
+          : null,
         { label: t("common.rename"), onSelect: () => cb.onOpenGroupModal(gid, meta.name) },
         {
           label: t("common.delete"),
@@ -125,7 +162,7 @@ export function showNavigatorContextMenu(
               label: t("ctx.move_to_group"),
               submenu: [
                 ...groups().map((g) => ({
-                  label: g.name,
+                  label: groupPathLabel(g.id),
                   checked: (cfg?.groupId ?? null) === g.id,
                   onSelect: () => {
                     moveConnectionToGroup(cid, g.id);

@@ -177,20 +177,39 @@ export function buildNavigatorTree(
     };
   };
 
-  const items: TreeItem[] = [];
-  for (const grp of allGroups) {
-    const grpConns = allConns.filter((c) => c.groupId === grp.id);
+  const groupById = new Map(allGroups.map((g) => [g.id, g]));
+
+  const buildGroupItem = (
+    grp: (typeof allGroups)[number],
+    visited: Set<string>,
+  ): TreeItem => {
+    const nextVisited = new Set(visited);
+    nextVisited.add(grp.id);
+    const childGroups = allGroups
+      .filter((g) => g.parentId === grp.id && !nextVisited.has(g.id))
+      .map((child) => buildGroupItem(child, nextVisited));
+    const grpConns = allConns
+      .filter((c) => c.groupId === grp.id)
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || Boolean(statusMap[c.id]))
+      .map(buildConnItem);
     const grpId = `grp:${grp.id}`;
     metaMap.set(grpId, {
       type: "group",
       groupId: grp.id,
       name: grp.name,
-      count: grpConns.length,
+      count: childGroups.length + grpConns.length,
     });
-    items.push({ id: grpId, label: grp.name, children: grpConns.map(buildConnItem) });
+    return { id: grpId, label: grp.name, children: [...childGroups, ...grpConns] };
+  };
+
+  const items: TreeItem[] = [];
+  for (const grp of allGroups) {
+    if (!grp.parentId || !groupById.has(grp.parentId)) {
+      items.push(buildGroupItem(grp, new Set()));
+    }
   }
 
-  const ungrouped = allConns.filter((c) => !c.groupId);
+  const ungrouped = allConns.filter((c) => !c.groupId || !groupById.has(c.groupId));
   for (const conn of ungrouped) {
     if (q && !conn.name.toLowerCase().includes(q) && !statusMap[conn.id]) continue;
     items.push(buildConnItem(conn));
