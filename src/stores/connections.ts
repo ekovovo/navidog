@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { t } from "nsh/i18n";
 import {
+  type CellValue,
   type ConnectionConfig,
   type ConnectionGroup,
   type ConnectionStatusResult,
@@ -8,6 +9,7 @@ import {
   type Dialect,
   type ObjectKind,
   type ObjectSummary,
+  type ResultColumn,
   type SavedQueryFile,
   type SchemaInfo,
   type SqlSnippet,
@@ -22,6 +24,7 @@ import {
   connectionDialogState,
   focusObjectsTab,
   openEditConnectionDialog as openEditConnDialog,
+  openInspector,
   openWorkspaceTab,
   statusInfo,
   tabsById,
@@ -118,7 +121,39 @@ export function refreshSavedQueries(
     return [];
   }
 }
+export type InspectorTabId = "general" | "fields" | "ddl" | "row";
+
+export interface RowDetailTarget {
+  tabId: string;
+  tableName: string;
+  connectionName?: string | null;
+  database?: string | null;
+  schema?: string | null;
+  rowIndex: number;
+  columns: ResultColumn[];
+  values: CellValue[];
+  originalValues?: CellValue[];
+  dirtyColumns: ReadonlySet<number>;
+  editable: boolean;
+  onEditCell: (colIndex: number, value: CellValue) => void;
+}
+
 export const inspectorTarget = signal<InspectorTarget | null>(null);
+export const inspectorActiveTab = signal<InspectorTabId>("general");
+export const rowDetailTarget = signal<RowDetailTarget | null>(null);
+
+export function openRowDetail(detail: RowDetailTarget): void {
+  rowDetailTarget.set(detail);
+  inspectorActiveTab.set("row");
+  openInspector();
+}
+
+export function clearRowDetailForTab(tabId: string): void {
+  if (rowDetailTarget()?.tabId === tabId) {
+    rowDetailTarget.set(null);
+    if (inspectorActiveTab() === "row") inspectorActiveTab.set("general");
+  }
+}
 export const passwordPrompt = signal<PasswordPromptState | null>(null);
 export const connectionError = signal<string | null>(null);
 

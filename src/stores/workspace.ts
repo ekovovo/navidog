@@ -443,6 +443,13 @@ export function toggleInspector(): void {
   scheduleWorkspacePersist();
 }
 
+export function openInspector(): void {
+  if (inspectorOpen()) return;
+  animatePanelLayout();
+  inspectorOpen.set(true);
+  scheduleWorkspacePersist();
+}
+
 export function openSettings(tab: "general" | "editor" | "security" | "updates" | "about" = "general"): void {
   settingsInitialTab.set(tab);
   settingsOpen.set(true);
