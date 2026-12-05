@@ -28,12 +28,19 @@ export function GridToolbar(props: GridToolbarProps) {
     <View class="h-7 flex-row items-center justify-between border-b border-hairline bg-surface-subtle/60 px-2.5">
       <View class="flex-row items-center gap-2">
         <If when={!props.editingCell}>
-          <Text
-            class="font-mono text-[11px] text-muted-foreground"
-            style={{ fontVariant: ["tabular-nums"] }}
-          >
-            {props.rowCount} × {props.columnCount}
-          </Text>
+          <View class="flex-row items-center gap-2">
+            <Text
+              class="font-mono text-[11px] text-muted-foreground"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {props.rowCount} × {props.columnCount}
+            </Text>
+            <If when={props.selection?.row == null && props.selection?.column != null}>
+              <Text class="font-mono text-[11px] font-medium text-primary">
+                · {props.columns[props.selection!.column!]?.name ?? ""}
+              </Text>
+            </If>
+          </View>
         </If>
         <If when={props.editingCell}>
           {(ed) => (

@@ -426,12 +426,14 @@ export function DataGrid(props: DataGridProps) {
           header: "border-b border-border/80 bg-surface-subtle/90",
           headerCell: "border-r border-hairline px-2 text-xs font-medium text-foreground",
           headerCellSorted: "bg-accent/50",
+          headerCellSelected: "bg-primary/18 text-primary",
           row: "border-b border-hairline/50",
           rowOdd: "bg-surface-subtle/40",
           rowHover: "bg-accent/35",
           rowSelected: "bg-primary/14",
           cell: "border-r border-hairline/50 px-2 font-mono text-foreground",
           cellSelected: "bg-primary/16",
+          cellColumnSelected: "bg-primary/14",
           rowHeader: "border-r border-hairline bg-surface-subtle/60 font-mono text-[11px] text-muted-foreground",
           rowHeaderHighlighted: "bg-primary/15 text-foreground",
           rowHeaderCorner: "border-r border-b border-hairline bg-surface-subtle/90",
@@ -463,7 +465,11 @@ export function DataGrid(props: DataGridProps) {
                   <If when={!col?.primaryKey && col?.foreignKey}>
                     <Icon name="link" size={10} tone="primary" />
                   </If>
-                  <Text class="truncate text-[11.5px] font-semibold text-foreground">
+                  <Text
+                    class={`truncate text-[11.5px] font-semibold ${
+                      header.selected ? "text-primary" : "text-foreground"
+                    }`}
+                  >
                     {titleLine}
                   </Text>
                 </View>
@@ -520,7 +526,19 @@ export function DataGrid(props: DataGridProps) {
             commitEdit("stay");
           }
           selection.set(sel);
-          if (sel?.row != null && multiRows().length <= 1) multiRows.set([sel.row]);
+          if (!sel || sel.row == null) {
+            // Column selection or cleared selection must drop stale row multi-selection
+            // so copy/toolbar actions target the selected column rather than an old row.
+            multiRows.set([]);
+          } else if (sel.range) {
+            const rMin = Math.min(sel.range.start.row, sel.range.end.row);
+            const rMax = Math.max(sel.range.start.row, sel.range.end.row);
+            const span: number[] = [];
+            for (let r = rMin; r <= rMax; r++) span.push(r);
+            multiRows.set(span);
+          } else if (multiRows().length <= 1) {
+            multiRows.set([sel.row]);
+          }
           props.onSelectionChange?.(sel, multiRows());
         }}
         onRowPress={(ev) => {
@@ -609,6 +627,7 @@ export function DataGrid(props: DataGridProps) {
               onSelectColumn: () => {
                 multiRows.set([]);
                 tableRef?.select({ column: ev.column! });
+                tableRef?.focus();
               },
               onCopyFieldName: () => {
                 void Clipboard.writeText(colName);
