@@ -141,6 +141,7 @@ pub(crate) struct Dt {
     pub(crate) vscroll: ElementRef,
     pub(crate) hscroll: ElementRef,
     pub(crate) strip: ElementRef,
+    pub(crate) hit_view: ElementRef,
     /// Scroll offsets are followed from an anchor (`axis.rs`): where the
     /// scroll bar is not dragged, so a scaled axis moves as far as a finger.
     anchored: bool,
@@ -275,6 +276,7 @@ impl Dt {
             vscroll: element_ref(),
             hscroll: element_ref(),
             strip: element_ref(),
+            hit_view: element_ref(),
             // A terminal's pointer is a mouse that drags the bar, as a
             // desktop's does.
             anchored: (!nsh_core::element::is_desktop()
@@ -1026,6 +1028,13 @@ impl Dt {
         }
     }
 
+    /// Moves native keyboard focus to the table hit layer (blurring any prior text input)
+    /// and marks the table focused so `mod+c` and arrow bindings fire immediately.
+    pub(crate) fn focus_table(&self) {
+        self.hit_view.focus();
+        self.set_focus(true);
+    }
+
     /// Scrolls the selection into view.
     fn reveal_selection(&self) {
         let sel = self.st.borrow().selection;
@@ -1329,6 +1338,7 @@ impl Dt {
         if !selection::range_in_bounds(range, rows, columns) {
             return;
         }
+        self.focus_table();
         let cleared = self.st.borrow_mut().active.take().is_some();
         if cleared {
             self.bump_data();
@@ -1557,7 +1567,7 @@ impl Dt {
     /// cells do not select. Shift or the secondary modifier selects only
     /// when `selectOnModifierPress`; the press is reported either way.
     fn press_hit(&self, hit: Hit, clicks: u32, modifiers: Modifiers) {
-        self.set_focus(true);
+        self.focus_table();
         let cleared_active = self.st.borrow_mut().active.take().is_some();
         let Some(row) = hit.row else {
             if cleared_active {
@@ -1709,7 +1719,7 @@ impl Dt {
     /// (`selectOnModifierPress`). Sorting is the sort button's. The press
     /// is reported either way (`onColumnPress`).
     pub(crate) fn header_press(&self, def: usize, clicks: u32, modifiers: Modifiers) {
-        self.set_focus(true);
+        self.focus_table();
         if self.props.column_selectable.get_untracked()
             && self.selectable(def)
             && self.selects_on(modifiers)
@@ -2027,43 +2037,86 @@ impl Dt {
         DataTableDump { headers, rows }
     }
 
-    /// The text of the selection: a row's cells with tabs, a column's with
-    /// line breaks, a cell's.
+    /// Formats the active selection as RFC 4180 CSV:
+    /// - Single cell: CSV-escaped value without header row
+    /// - Cell range: full selected rectangle in display column order (with headers when > 1 cell)
+    /// - Row: full row in display column order with column headers
+    /// - Column: all rows (up to `COPY_ROWS`) of that column with column header
     pub(crate) fn selection_text(&self) -> Option<String> {
         let sel = self.st.borrow().selection;
         let order: Vec<usize> = self.st.borrow().columns.order().to_vec();
-        let mut text = String::new();
-        match sel {
-            Selection::None => return None,
-            Selection::Cell(row, def) => self.write_cell(row, def, &mut text),
-            Selection::Range(range) => {
-                let active = range.active_cell();
-                self.write_cell(active.row as usize, active.column as usize, &mut text);
-            }
-            Selection::Row(row) => {
-                for (i, &def) in order.iter().enumerate() {
-                    if i > 0 {
-                        text.push('\t');
-                    }
-                    self.write_cell(row, def, &mut text);
-                }
-            }
-            Selection::Column(def) => {
-                let rows = self.row_count().min(COPY_ROWS);
-                for row in 0..rows {
-                    if row > 0 {
-                        text.push('\n');
-                    }
-                    self.write_cell(row, def, &mut text);
-                }
-            }
-        }
-        Some(text)
+        let row_count = self.row_count();
+        let read_cell = |row: usize, def: usize| -> Option<String> {
+            let mut buf = String::new();
+            self.write_cell(row, def, &mut buf);
+            Some(buf)
+        };
+        let col_title = |def: usize| -> String { self.title(def).to_string() };
+
+        format_selection_csv(sel, &order, row_count, read_cell, col_title)
     }
 
     pub(crate) fn copy_selection(&self) {
         if let Some(text) = self.selection_text() {
             drop(set_clipboard(text));
+        }
+    }
+}
+
+fn format_selection_csv(
+    sel: Selection,
+    order: &[usize],
+    row_count: usize,
+    read_cell: impl Fn(usize, usize) -> Option<String>,
+    col_title: impl Fn(usize) -> String,
+) -> Option<String> {
+    match sel {
+        Selection::None => None,
+        Selection::Cell(row, def) => {
+            if row >= row_count {
+                return None;
+            }
+            Some(crate::clipboard::format_csv(&[], &[vec![read_cell(row, def)]], false))
+        }
+        Selection::Range(range) => {
+            let start_pos = order.iter().position(|&d| d == range.start.column as usize)?;
+            let end_pos = order.iter().position(|&d| d == range.end.column as usize)?;
+            let c_min = start_pos.min(end_pos);
+            let c_max = start_pos.max(end_pos);
+            let defs = &order[c_min..=c_max];
+            if defs.is_empty() {
+                return None;
+            }
+            let row_range = range.rows();
+            let r_start = *row_range.start() as usize;
+            let r_end = (*row_range.end() as usize).min(row_count.saturating_sub(1));
+            if r_start >= row_count || r_start > r_end {
+                return None;
+            }
+            let headers: Vec<String> = defs.iter().map(|&d| col_title(d)).collect();
+            let matrix: Vec<Vec<Option<String>>> = (r_start..=r_end)
+                .map(|r| defs.iter().map(|&d| read_cell(r, d)).collect())
+                .collect();
+            let include_header = matrix.len() > 1 || defs.len() > 1;
+            Some(crate::clipboard::format_csv(&headers, &matrix, include_header))
+        }
+        Selection::Row(row) => {
+            if row >= row_count || order.is_empty() {
+                return None;
+            }
+            let headers: Vec<String> = order.iter().map(|&d| col_title(d)).collect();
+            let line: Vec<Option<String>> = order.iter().map(|&d| read_cell(row, d)).collect();
+            Some(crate::clipboard::format_csv(&headers, &[line], true))
+        }
+        Selection::Column(def) => {
+            let rows = row_count.min(COPY_ROWS);
+            if rows == 0 {
+                return None;
+            }
+            let headers = vec![col_title(def)];
+            let matrix: Vec<Vec<Option<String>>> =
+                (0..rows).map(|r| vec![read_cell(r, def)]).collect();
+            Some(crate::clipboard::format_csv(&headers, &matrix, true))
         }
     }
 }
@@ -2199,5 +2252,39 @@ mod tests {
         let at = Points(anchor.scroll as f32);
         let again = settle(&axis, content, 2.0, &mut anchor, at);
         assert_eq!(again, None, "once there, it stays");
+    }
+
+    #[test]
+    fn selection_formats_as_csv_for_cell_range_row_and_column() {
+        let titles = ["id", "name", "note"];
+        let grid = [
+            ["1", "Alice", "hello, world"],
+            ["2", "Bob \"B\"", "ok"],
+        ];
+        // Display order puts column 2 before column 1 to verify display-order slicing.
+        let order = [0, 2, 1];
+        let read = |r: usize, d: usize| Some(grid[r][d].to_owned());
+        let title = |d: usize| titles[d].to_owned();
+
+        assert_eq!(
+            format_selection_csv(Selection::Cell(0, 2), &order, 2, read, title).as_deref(),
+            Some("\"hello, world\"")
+        );
+        let range = DataTableCellRange::new(
+            DataTableCellPosition::new(0, 2),
+            DataTableCellPosition::new(1, 1),
+        );
+        assert_eq!(
+            format_selection_csv(Selection::Range(range), &order, 2, read, title).as_deref(),
+            Some("note,name\n\"hello, world\",Alice\nok,\"Bob \"\"B\"\"\"")
+        );
+        assert_eq!(
+            format_selection_csv(Selection::Row(1), &order, 2, read, title).as_deref(),
+            Some("id,note,name\n2,ok,\"Bob \"\"B\"\"\"")
+        );
+        assert_eq!(
+            format_selection_csv(Selection::Column(1), &order, 2, read, title).as_deref(),
+            Some("name\nAlice\n\"Bob \"\"B\"\"\"")
+        );
     }
 }

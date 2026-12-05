@@ -302,7 +302,7 @@ export function DataGrid(props: DataGridProps) {
       format === "tsv"
         ? DataGridOps.formatTsv(colsJson, rowsJson, rowIndices.length > 1 || colIndices.length > 1)
         : format === "csv"
-          ? DataGridOps.formatCsv(colsJson, rowsJson, true)
+          ? DataGridOps.formatCsv(colsJson, rowsJson, rowIndices.length > 1 || colIndices.length > 1)
           : format === "json"
             ? DataGridOps.formatJson(colsJson, rowsJson)
             : DataGridOps.formatInsertSql(

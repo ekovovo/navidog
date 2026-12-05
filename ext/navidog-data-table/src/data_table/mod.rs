@@ -711,7 +711,7 @@ impl DataTableApi {
     /// Page Down, Tab, Escape and the copy shortcut act on it until another
     /// press or `blur`.
     pub fn focus(&self) {
-        self.dt.set_focus(true);
+        self.dt.focus_table();
     }
 
     /// What the last context menu was asked for at (`onContextMenu`), marked
