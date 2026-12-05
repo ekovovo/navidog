@@ -17,11 +17,13 @@ export interface AppSelectProps {
   accessibilityLabel: string;
   searchable?: boolean;
   disabled?: boolean;
+  size?: "xs" | "sm";
   class?: string;
 }
 
 /** Styled macOS-style Select wrapping `nsh/base` Select. */
 export function Select(props: AppSelectProps) {
+  const isXs = () => props.size === "xs";
   const items = (): SelectItem[] =>
     props.options.map((opt) => ({
       value: opt.value,
@@ -45,13 +47,20 @@ export function Select(props: AppSelectProps) {
       onChange={({ value }) => props.onChange(value)}
       class={props.class}
       trigger={
-        <View class="h-7 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 hover:bg-accent/50 focus-visible:border-ring disabled:opacity-45">
+        <View
+          class={`flex-row items-center justify-between rounded-(--radius) border border-input bg-background hover:bg-accent/50 focus-visible:border-ring disabled:opacity-45 ${
+            isXs() ? "h-6 gap-1.5 px-2" : "h-7 gap-2 px-2.5"
+          }`}
+        >
           <Text
-            class={`truncate text-xs ${props.value ? "text-foreground" : "text-muted-foreground"}`}
+            class={`truncate ${isXs() ? "text-[11px]" : "text-xs"} ${
+              props.value ? "text-foreground" : "text-muted-foreground"
+            }`}
+            style={isXs() ? { fontVariant: ["tabular-nums"] } : undefined}
           >
             {currentLabel()}
           </Text>
-          <Icon name="chevron-down" size={12} tone="muted-foreground" />
+          <Icon name="chevron-down" size={isXs() ? 11 : 12} tone="muted-foreground" />
         </View>
       }
       popupClass="rounded-lg border border-border bg-popover p-1 shadow-md"

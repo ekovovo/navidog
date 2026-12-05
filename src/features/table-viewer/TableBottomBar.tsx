@@ -131,6 +131,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
           onPress={props.onNextPage}
         />
         <Select
+          size="xs"
           value={String(props.pageSize)}
           options={PAGE_SIZE_OPTIONS}
           onChange={(v) => props.onPageSizeChange(Number(v) || 1000)}
