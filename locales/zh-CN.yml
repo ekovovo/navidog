@@ -251,6 +251,8 @@ navigator:
   cat_triggers: 触发器
   cat_events: 事件
   cat_queries: 已保存查询
+  drag_to_group: "正在移动「%{name}」— 拖到分组上松开"
+  drop_ungroup: 拖到此处移出分组
   action_open_conn: 打开连接
   action_close_conn: 关闭连接
   action_edit_conn: 编辑连接…

@@ -251,6 +251,8 @@ navigator:
   cat_triggers: Triggers
   cat_events: Events
   cat_queries: Saved Queries
+  drag_to_group: "Moving \"%{name}\" — drop onto a group"
+  drop_ungroup: Drop here to remove from group
   action_open_conn: Open Connection
   action_close_conn: Close Connection
   action_edit_conn: Edit Connection…

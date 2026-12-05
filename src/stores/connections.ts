@@ -213,6 +213,16 @@ export function removeConnectionGroup(id: string): void {
   loadConnectionStore();
 }
 
+/** Moves an existing connection into `groupId` (or ungroups it when `null`). */
+export function moveConnectionToGroup(connectionId: string, groupId: string | null): boolean {
+  const existing = getConnectionById(connectionId);
+  if (!existing) return false;
+  const current = existing.groupId ?? null;
+  if (current === groupId) return false;
+  saveConnectionConfig({ ...existing, groupId });
+  return true;
+}
+
 export function removeConnectionConfig(id: string): void {
   nativeApi.deleteConnection(id);
   connectedStatus.update((m) => {
