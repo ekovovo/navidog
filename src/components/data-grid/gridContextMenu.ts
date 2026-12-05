@@ -13,7 +13,6 @@ export interface GridContextMenuParams {
   hasBatchPaste: boolean;
   onStartEdit: (row: number, col: number) => void;
   onSetNull: (row: number, col: number) => void;
-  onSetEmpty: (row: number, col: number) => void;
   onInspectCell?: (row: number, col: number) => void;
   onCopy: (format: CopyFormat) => void;
   onPaste: () => void;
@@ -47,12 +46,6 @@ export function showGridContextMenu(p: GridContextMenuParams): void {
         ? {
             label: t("grid.set_null"),
             onSelect: () => p.onSetNull(row!, col!),
-          }
-        : null,
-      hasCell && editable
-        ? {
-            label: 'Set ""',
-            onSelect: () => p.onSetEmpty(row!, col!),
           }
         : null,
       hasCell && p.onInspectCell

@@ -16,7 +16,6 @@ export interface GridToolbarProps {
   canInspect: boolean;
   canPaste: boolean;
   onSetNull: (row: number, col: number) => void;
-  onSetEmpty: (row: number, col: number) => void;
   onCancelEdit: () => void;
   onInspect: (row: number, col: number) => void;
   onPaste: () => void;
@@ -47,12 +46,6 @@ export function GridToolbar(props: GridToolbarProps) {
                 variant="outline"
                 label={t("grid.set_null")}
                 onPress={() => props.onSetNull(ed().row, ed().col)}
-              />
-              <Button
-                size="xs"
-                variant="ghost"
-                label='""'
-                onPress={() => props.onSetEmpty(ed().row, ed().col)}
               />
               <Button
                 size="xs"

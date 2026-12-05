@@ -202,13 +202,6 @@ export function DataGrid(props: DataGridProps) {
     if (editingCell()?.row === row && editingCell()?.col === col) editingCell.set(null);
   };
 
-  const setCellEmpty = (row: number, col: number) => {
-    if (!props.editable) return;
-    skipNextBlurCommit = true;
-    props.onCellEdit?.(row, col, { type: "text", value: "" });
-    if (editingCell()?.row === row && editingCell()?.col === col) editingCell.set(null);
-  };
-
   const selectedBounds = (): { rowIndices: number[]; colIndices: number[] } => {
     const sel = selection();
     const extraRows = multiRows();
@@ -302,7 +295,6 @@ export function DataGrid(props: DataGridProps) {
         canInspect={Boolean(props.onInspectCell)}
         canPaste={Boolean(props.onBatchPaste)}
         onSetNull={setCellNull}
-        onSetEmpty={setCellEmpty}
         onCancelEdit={cancelEditing}
         onInspect={(r, c) => props.onInspectCell?.(r, c)}
         onPaste={() => void pasteMatrixFromClipboard()}
@@ -508,7 +500,6 @@ export function DataGrid(props: DataGridProps) {
             hasBatchPaste: Boolean(props.onBatchPaste),
             onStartEdit: startEditing,
             onSetNull: setCellNull,
-            onSetEmpty: setCellEmpty,
             onInspectCell: props.onInspectCell,
             onCopy: copySelection,
             onPaste: () => void pasteMatrixFromClipboard(),
