@@ -1,8 +1,16 @@
-name: Release
+name: Release & Nightly
 
 on:
   push:
+    branches: ["main", "refactor/nsh"]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # schedule:
+  #   - cron: "0 18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v') }}
 
 permissions:
   contents: write
@@ -12,8 +20,42 @@ env:
   NSH_VERSION: "v0.8.1"
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.meta.outputs.version }}
+      build_num: ${{ steps.meta.outputs.build_num }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_title: ${{ steps.meta.outputs.release_title }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            SEMVER="${GITHUB_REF_NAME#v}"
+            echo "channel=release" >> "$GITHUB_OUTPUT"
+            echo "version=${SEMVER}" >> "$GITHUB_OUTPUT"
+            echo "build_num=" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "release_title=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            DATE_STAMP="$(date -u +'%Y%m%d')"
+            BUILD_NUM="$(date -u +'%Y%m%d%H')"
+            BASE_VER="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+            echo "channel=nightly" >> "$GITHUB_OUTPUT"
+            echo "version=${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+            echo "release_tag=nightly" >> "$GITHUB_OUTPUT"
+            echo "release_title=Nightly (${SHORT_SHA})" >> "$GITHUB_OUTPUT"
+          fi
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
   build:
-    name: package (${{ matrix.label }})
+    name: ${{ needs.prepare.outputs.channel }} (${{ matrix.label }})
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -44,7 +86,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.label }}
+          key: ${{ needs.prepare.outputs.channel }}-${{ matrix.label }}
 
       - name: Install Linux GTK4 prerequisites
         if: runner.os == 'Linux'
@@ -72,11 +114,15 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value "$env:LOCALAPPDATA\nsh\bin"
 
       - name: Import macOS signing certificate (when configured)
-        if: runner.os == 'macOS' && env.MACOS_CERTIFICATE != ''
+        if: runner.os == 'macOS' && needs.prepare.outputs.channel == 'release'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
         run: |
+          if [ -z "${MACOS_CERTIFICATE:-}" ]; then
+            echo "MACOS_CERTIFICATE not set; skipping certificate import."
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/navidog-signing.keychain-db"
           KEYCHAIN_PASS="$(openssl rand -hex 16)"
           echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
@@ -90,16 +136,21 @@ jobs:
       - name: Package application
         shell: bash
         env:
-          VERSION: ${{ github.ref_name }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ needs.prepare.outputs.build_num }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
-          SEMVER="${VERSION#v}"
           mkdir -p dist
-          if [ "${{ matrix.target }}" = "macos" ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
-            nsh package --target macos --app-version "$SEMVER" --sign "$MACOS_SIGN_IDENTITY" -o dist
+          PKG_ARGS=(--target "${{ matrix.target }}" --app-version "$VERSION" -o dist)
+          if [ -n "${BUILD_NUM:-}" ]; then
+            PKG_ARGS+=(--build "$BUILD_NUM")
+          fi
+          if [ "$CHANNEL" = "release" ] && [ "${{ matrix.target }}" = "macos" ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            nsh package "${PKG_ARGS[@]}" --sign "$MACOS_SIGN_IDENTITY"
             if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
               APP_BUNDLE="$(find dist -maxdepth 1 -name '*.app' | head -n 1)"
               ARCHIVE="$(find dist -maxdepth 1 -name '*.tar.gz' | head -n 1)"
@@ -114,21 +165,21 @@ jobs:
               tar -czf "$ARCHIVE" -C dist "$(basename "$APP_BUNDLE")"
             fi
           else
-            nsh package --target "${{ matrix.target }}" --app-version "$SEMVER" -o dist
+            nsh package "${PKG_ARGS[@]}"
           fi
 
       - name: Create macOS DMG
         if: runner.os == 'macOS'
         shell: bash
         env:
-          VERSION: ${{ github.ref_name }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
-          SEMVER="${VERSION#v}"
-          DMG_PATH="dist/Navidog-${SEMVER}-${{ matrix.label }}.dmg"
+          DMG_PATH="dist/Navidog-${VERSION}-${{ matrix.label }}.dmg"
           create-dmg \
             --volname "Navidog Installer" \
             --window-pos 200 120 \
@@ -139,7 +190,7 @@ jobs:
             --app-drop-link 600 185 \
             "$DMG_PATH" \
             "dist/Navidog.app"
-          if [ -n "${MACOS_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+          if [ "$CHANNEL" = "release" ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
             xcrun notarytool submit "$DMG_PATH" \
               --apple-id "$APPLE_ID" \
               --team-id "$APPLE_TEAM_ID" \
@@ -149,10 +200,10 @@ jobs:
             xcrun stapler staple "$DMG_PATH"
           fi
 
-      - name: Upload packaged archives
+      - name: Upload packaged artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.label }}
+          name: ${{ needs.prepare.outputs.channel }}-${{ matrix.label }}
           path: |
             dist/Navidog-*.dmg
             dist/Navidog-*.tar.gz
@@ -160,8 +211,8 @@ jobs:
             dist/Navidog-setup.exe
 
   publish:
-    name: sign manifest & publish release
-    needs: build
+    name: publish ${{ needs.prepare.outputs.channel }} release
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,13 +225,14 @@ jobs:
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Download build artifacts
+      - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
       - name: Fetch previous stable release archives for zstd delta patches
+        if: needs.prepare.outputs.channel == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -192,27 +244,37 @@ jobs:
             gh release download "$PREV_TAG" -p 'Navidog-*.tar.gz' -p 'Navidog-*.zip' -D previous || true
           fi
 
-      - name: Generate release notes and signed update manifest
+      - name: Generate notes and signed update manifest
         env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ needs.prepare.outputs.build_num }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
-          RELEASE_VERSION: ${{ github.ref_name }}
         run: |
-          # Stamp the tag version into nsh.json so `nsh update-manifest` matches
-          # `<name>-<version>-<os>-<arch>` archive names even if nsh.json lags the tag.
+          # Stamp the packaged version/build into nsh.json so `nsh update-manifest`
+          # strips `<name>-<version>-` accurately into `<os>-<arch>` platform keys.
           python3 -c '
           import json, os
-          ver = os.environ["RELEASE_VERSION"].lstrip("v")
           with open("nsh.json", "r", encoding="utf-8") as f:
               cfg = json.load(f)
-          cfg["version"] = ver
+          cfg["version"] = os.environ["VERSION"]
+          if os.environ.get("BUILD_NUM"):
+              cfg["build"] = int(os.environ["BUILD_NUM"])
           with open("nsh.json", "w", encoding="utf-8") as f:
               json.dump(cfg, f, indent=2)
               f.write("\n")
           '
-          git log -n 30 --pretty=format:"- %s (%h)" > CHANGES.md
+          if [ "$CHANNEL" = "release" ]; then
+            git log -n 30 --pretty=format:"- %s (%h)" > NOTES.md
+          else
+            echo "Nightly build ${VERSION} (commit ${SHORT_SHA})." > NOTES.md
+          fi
+          mkdir -p manifest
           ARGS=(
-            --notes CHANGES.md
-            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+            --notes NOTES.md
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
             -o manifest
           )
           if [ -n "${NSH_UPDATE_PRIVATE_KEY:-}" ]; then
@@ -220,10 +282,11 @@ jobs:
             chmod 600 update.secret
             ARGS+=(--key update.secret)
           fi
-          for prev in previous/*.tar.gz previous/*.zip; do
-            [ -f "$prev" ] && ARGS+=(--previous "$prev")
-          done
-          mkdir -p manifest
+          if [ "$CHANNEL" = "release" ]; then
+            for prev in previous/*.tar.gz previous/*.zip; do
+              [ -f "$prev" ] && ARGS+=(--previous "$prev")
+            done
+          fi
           shopt -s nullglob
           ARCHIVES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip)
           if [ "${#ARCHIVES[@]}" -eq 0 ]; then
@@ -237,9 +300,18 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.prepare.outputs.release_title }}
         run: |
           shopt -s nullglob
           FILES=(artifacts/Navidog-*.dmg artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip artifacts/Navidog-setup.exe manifest/*)
-          gh release create "${GITHUB_REF_NAME}" "${FILES[@]}" \
-            --title "${GITHUB_REF_NAME}" \
-            --notes-file CHANGES.md
+          EXTRA_ARGS=()
+          if [ "$CHANNEL" = "nightly" ]; then
+            gh release delete nightly --yes --cleanup-tag || true
+            EXTRA_ARGS+=(--prerelease --target "${GITHUB_SHA}")
+          fi
+          gh release create "${RELEASE_TAG}" "${FILES[@]}" \
+            --title "${RELEASE_TITLE}" \
+            --notes-file NOTES.md \
+            "${EXTRA_ARGS[@]}"

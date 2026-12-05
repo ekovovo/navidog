@@ -3,7 +3,7 @@
 This document tracks the concise 6-phase roadmap for the Native Shell (`nsh`) rewrite of Navidog. Phases 1 through 4 establish the complete core database workbench and are implemented in this release cycle; Phases 5 and 6 capture planned follow-ups.
 
 ## Phase 1: Design System, Shell, i18n, Auto-Updates, and CI (Current Scope)
-- macOS-native restrained design system (`DESIGN.md`, `src/theme/theme.json`, light/dark/system appearance, 4 accent presets, minimalist Navidog vector mark).
+- macOS-native restrained design system (`docs/DESIGN.md`, `src/theme/theme.json`, light/dark/system appearance, 4 accent presets, minimalist Navidog vector mark).
 - Local shadcn-style `src/components/` wrapper library over `nsh/base`.
 - Unified macOS title bar, `DockArea` free-docking/splitting workspace, native desktop menus, and Settings window.
 - Keyboard-first framework: `Cmd/Ctrl+K` command palette, `Cmd/Ctrl+P` quick object switcher, centralized shortcut registry.

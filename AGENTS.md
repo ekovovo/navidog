@@ -4,7 +4,9 @@ Navidog is a Navicat-style cross-platform database workbench built with **NSH** 
 
 ## Context Pointers
 
-- **UI, macOS vibrancy, Liquid Glass, loading states, motion, tokens**: read `DESIGN.md` before changing any screen, layout, color, or animation.
+- **UI, macOS vibrancy, Liquid Glass, loading states, motion, tokens**: read `docs/DESIGN.md` before changing any screen, layout, color, or animation.
+- **Project roadmap**: see `docs/ROADMAP.md`.
+- **NSH pitfalls & workarounds learned in this repo**: see `docs/nsh-gotchas.md`.
 - **NSH framework APIs, reactivity, components, packaging**: read `.agents/skills/nsh/SKILL.md` and `.agents/skills/nsh-design-guides/SKILL.md`.
 - **Legacy GPUI behavior reference** (saved queries, half-turn refresh spin, table viewer ergonomics): inspect commit `5cff8f8~1` with `git show`.
 

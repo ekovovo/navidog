@@ -1,6 +1,6 @@
 import { LayoutAnimation, reduceMotion } from "nsh";
 
-/** Shared motion duration tokens in milliseconds (see DESIGN.md). */
+/** Shared motion duration tokens in milliseconds (see docs/DESIGN.md). */
 export const MOTION = {
   fastMs: 120,
   normalMs: 160,

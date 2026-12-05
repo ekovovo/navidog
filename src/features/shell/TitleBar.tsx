@@ -46,9 +46,9 @@ export function TitleBar() {
       }
       class={`shrink-0 border-b border-hairline ${isMac ? "bg-transparent" : "bg-surface-subtle"}`}
     >
-      <WindowTitleBar class="h-12 flex-row items-center justify-between pr-3">
-        {/* Leading toolbar cluster: WindowTitleBar already reserves traffic-light inset on macOS */}
-        <View class="h-8 flex-row items-center gap-2 pl-1">
+      <WindowTitleBar class="min-h-12 flex-row items-center justify-between">
+        {/* Leading toolbar cluster: never put pl-/pr-/px-/p- on WindowTitleBar itself or it overwrites OS window-control insets */}
+        <View class={`h-8 shrink-0 flex-row items-center gap-2 ${isMac ? "pl-1" : "pl-3"}`}>
 
         {/* Primary actions pill */}
         <View
@@ -120,7 +120,7 @@ export function TitleBar() {
         icon="search"
         onPress={() => quickOpenOpen.set(true)}
         accessibilityLabel={t("menu.quick_open")}
-        class="mx-3 h-8 max-w-72 min-w-32 flex-1 justify-between border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
+        class="mx-3 h-8 max-w-72 min-w-24 flex-1 justify-between border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
         style={{
           borderRadius: 16,
           borderCurve: "continuous",
@@ -139,7 +139,8 @@ export function TitleBar() {
 
       {/* Trailing utility capsule: Command Palette, Settings | Inspector toggle */}
       <View
-        class="h-8 flex-row items-center gap-0.5 border border-border/60 bg-secondary/70 px-1"
+        testID="titlebar-trailing"
+        class="mr-3 h-8 shrink-0 flex-row items-center gap-0.5 border border-border/60 bg-secondary/70 px-1"
         style={{
           borderRadius: 16,
           borderCurve: "continuous",

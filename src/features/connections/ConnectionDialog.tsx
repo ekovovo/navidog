@@ -338,8 +338,8 @@ export function ConnectionDialog() {
           }
           class={`shrink-0 border-b border-hairline ${isMac ? "bg-transparent" : "bg-sidebar"}`}
         >
-          <TitleBar class="h-[44px] flex-row items-center justify-between pr-3">
-            <View class="flex-row items-center gap-2 pl-2">
+          <TitleBar class="min-h-[44px] flex-row items-center justify-between">
+            <View class="flex-row items-center gap-2 px-3">
               <Icon name={step() === "form" ? selectedMeta().icon : "database"} size={14} tone="primary" />
               <Text class="text-[13px] font-semibold text-foreground">{windowTitle()}</Text>
             </View>
