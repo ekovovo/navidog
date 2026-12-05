@@ -2,9 +2,9 @@ name: Nightly
 
 on:
   push:
-    branches: ["main"]
-  schedule:
-    - cron: "0 18 * * *"
+    branches: ["main", "refactor/nsh"]
+  # schedule:
+  #   - cron: "0 18 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -128,7 +128,7 @@ jobs:
           mkdir -p manifest
           ARGS=(
             --notes NIGHTLY.md
-            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly"
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly-nsh"
             -o manifest
           )
           if [ -n "${NSH_UPDATE_PRIVATE_KEY:-}" ]; then
@@ -145,10 +145,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete nightly --yes --cleanup-tag || true
+          gh release delete nightly-nsh --yes --cleanup-tag || true
           shopt -s nullglob
           FILES=(artifacts/*.tar.gz artifacts/*.zip manifest/*)
-          gh release create nightly "${FILES[@]}" \
+          gh release create nightly-nsh "${FILES[@]}" \
             --prerelease \
             --target "${GITHUB_SHA}" \
             --title "Nightly (${{ needs.prepare.outputs.short_sha }})" \

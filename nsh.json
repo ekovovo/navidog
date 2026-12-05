@@ -19,7 +19,7 @@
   "updater": {
     "github": "xhofe/navidog",
     "channels": {
-      "nightly": "https://github.com/xhofe/navidog/releases/download/nightly/latest.json"
+      "nightly": "https://github.com/xhofe/navidog/releases/download/nightly-nsh/latest.json"
     },
     "publicKey": "r1LgAHOEFG5Xs4be8LghuusVCehMDLHz2bL4gy7daUQ="
   },
