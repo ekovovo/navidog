@@ -1,5 +1,6 @@
 import {
   NavidogConfig,
+  NavidogDataset,
   NavidogDb,
   NavidogSchema,
   NavidogSql,
@@ -240,11 +241,36 @@ export interface ResultColumn {
 }
 
 export interface PageResult {
+  datasetId: number;
   columns: ResultColumn[];
-  rows: CellValue[][];
+  rowCount: number;
   totalRows?: number | null;
   elapsedMs: number;
   executedSql: string;
+}
+
+export interface DatasetStats {
+  rev: number;
+  rowCount: number;
+  baseRowCount: number;
+  pendingChanges: number;
+  deletedCount: number;
+  insertedCount: number;
+  dirtyCellCount: number;
+}
+
+export interface DatasetCellDetail {
+  kind: "null" | "bool" | "int" | "uint" | "float" | "text" | "json" | "bytes";
+  text: string;
+  bytes?: number[];
+}
+
+export interface DatasetRowSnapshot {
+  rowIndex: number;
+  values: CellValue[];
+  originalValues?: CellValue[] | null;
+  dirtyColumns: number[];
+  deleted: boolean;
 }
 
 export type RowChange =
@@ -253,9 +279,10 @@ export type RowChange =
   | { kind: "delete"; key: Record<string, CellValue> };
 
 export interface QueryResultSet {
+  datasetId?: number | null;
   statement: string;
   columns: ResultColumn[];
-  rows: CellValue[][];
+  rowCount: number;
   affectedRows: number;
   elapsedMs: number;
   message: string;
@@ -584,6 +611,16 @@ export const nativeApi = {
       NavidogDb.previewChanges(dialect, schema ?? null, table, JSON.stringify(changes)),
     ) as string[];
   },
+  previewDatasetChanges(
+    datasetId: number,
+    dialect: Dialect,
+    schema: string | null | undefined,
+    table: string,
+  ): string[] {
+    return JSON.parse(
+      NavidogDb.previewDatasetChanges(datasetId, dialect, schema ?? null, table),
+    ) as string[];
+  },
   async applyChanges(
     connectionId: string,
     table: string,
@@ -600,6 +637,91 @@ export const nativeApi = {
         JSON.stringify(changes),
       ),
     ) as string[];
+  },
+  async applyDatasetChanges(
+    connectionId: string,
+    datasetId: number,
+    table: string,
+    database?: string | null,
+    schema?: string | null,
+  ): Promise<string[]> {
+    return JSON.parse(
+      await NavidogDb.applyDatasetChanges(
+        connectionId,
+        datasetId,
+        database ?? null,
+        schema ?? null,
+        table,
+      ),
+    ) as string[];
+  },
+  disposeDataset(datasetId: number): boolean {
+    return NavidogDataset.dispose(datasetId);
+  },
+  datasetStats(datasetId: number): DatasetStats {
+    return JSON.parse(NavidogDataset.stats(datasetId)) as DatasetStats;
+  },
+  getDatasetCell(datasetId: number, row: number, col: number): CellValue | null {
+    return JSON.parse(NavidogDataset.getCell(datasetId, row, col)) as CellValue | null;
+  },
+  getDatasetCellDetail(datasetId: number, row: number, col: number): DatasetCellDetail | null {
+    return JSON.parse(
+      NavidogDataset.getCellDetail(datasetId, row, col),
+    ) as DatasetCellDetail | null;
+  },
+  getDatasetRowSnapshot(datasetId: number, row: number): DatasetRowSnapshot | null {
+    return JSON.parse(
+      NavidogDataset.getRowSnapshot(datasetId, row),
+    ) as DatasetRowSnapshot | null;
+  },
+  setDatasetCell(datasetId: number, row: number, col: number, value: CellValue): DatasetStats {
+    return JSON.parse(
+      NavidogDataset.setCell(datasetId, row, col, JSON.stringify(value)),
+    ) as DatasetStats;
+  },
+  setDatasetCellInput(datasetId: number, row: number, col: number, text: string): DatasetStats {
+    return JSON.parse(NavidogDataset.setCellInput(datasetId, row, col, text)) as DatasetStats;
+  },
+  addDatasetRow(datasetId: number): DatasetStats {
+    return JSON.parse(NavidogDataset.addRow(datasetId)) as DatasetStats;
+  },
+  duplicateDatasetRow(datasetId: number, row: number): DatasetStats {
+    return JSON.parse(NavidogDataset.duplicateRow(datasetId, row)) as DatasetStats;
+  },
+  deleteDatasetRows(datasetId: number, rows: number[], toggle = false): DatasetStats {
+    return JSON.parse(NavidogDataset.deleteRows(datasetId, rows, toggle)) as DatasetStats;
+  },
+  discardDatasetChanges(datasetId: number): DatasetStats {
+    return JSON.parse(NavidogDataset.discardChanges(datasetId)) as DatasetStats;
+  },
+  pasteDatasetTsv(
+    datasetId: number,
+    text: string,
+    anchorRow: number,
+    anchorCol: number,
+    displayToOrig: number[],
+    treatNullLiteral = true,
+  ): DatasetStats {
+    return JSON.parse(
+      NavidogDataset.pasteTsv(
+        datasetId,
+        text,
+        anchorRow,
+        anchorCol,
+        displayToOrig,
+        treatNullLiteral,
+      ),
+    ) as DatasetStats;
+  },
+  formatDatasetSelection(
+    datasetId: number,
+    format: "tsv" | "csv" | "json" | "insert",
+    rows: number[],
+    cols: number[],
+    dialect: Dialect,
+    table: string,
+  ): string {
+    return NavidogDataset.formatSelection(datasetId, format, rows, cols, dialect, table);
   },
   async executeSql(
     connectionId: string,

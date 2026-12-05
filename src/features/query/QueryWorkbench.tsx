@@ -1,4 +1,4 @@
-import { Clipboard, effect, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
 import type { EditorCompletionItem, EditorCompletionKind, EditorRef } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
@@ -46,7 +46,7 @@ import {
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
-import { QueryBottomPane, type QueryMessage } from "./QueryBottomPane";
+import { QueryBottomPane, type BoundQueryResult, type QueryMessage } from "./QueryBottomPane";
 
 type MessageLine = QueryMessage;
 
@@ -70,6 +70,7 @@ function mapCompletionKind(kind: CompletionItem["kind"]): EditorCompletionKind {
 export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   let editorRef: EditorRef | undefined;
   let cancelToken = 0;
+  let closed = false;
   let nextMsgId = 1;
 
   const initialConnId =
@@ -84,11 +85,31 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const running = signal(false);
   const txBusy = signal(false);
 
-  const results = signal<QueryResultSet[]>([]);
+  const results = signal<BoundQueryResult[]>([]);
   const explainResult = signal<QueryResultSet | null>(null);
   const messages = signal<MessageLine[]>([]);
   const history = signal<SqlHistoryEntry[]>([]);
   const bottomTab = signal("messages");
+
+  const disposeRawResultSets = (list: QueryResultSet[]) => {
+    for (const r of list) {
+      if (r.datasetId != null) nativeApi.disposeDataset(r.datasetId);
+    }
+  };
+
+  const disposeBoundResults = (list: BoundQueryResult[]) => {
+    for (const item of list) {
+      if (item.result.datasetId != null) nativeApi.disposeDataset(item.result.datasetId);
+    }
+  };
+
+  cleanup(() => {
+    closed = true;
+    cancelToken++;
+    disposeBoundResults(results());
+    const exp = explainResult();
+    if (exp?.datasetId != null) nativeApi.disposeDataset(exp.datasetId);
+  });
 
   // Saved `.sql` file tracking (aligned with GPUI `QueryStore`)
   const savedName = signal<string | null>(props.tab.savedQueryName ?? null);
@@ -199,31 +220,44 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const runSql = async (runAll: boolean) => {
     const connId = await ensureActiveConnection();
-    if (!connId) return;
+    if (!connId || closed) return;
     const text = await resolveStatementToRun(runAll);
-    if (!text) return;
+    if (!text || closed) return;
+
+    const runDb = selectedDatabase() || currentConn()?.database || null;
+    const runSchema = props.tab.schema ?? activeSchema() ?? null;
+    const runDialect = currentDialect();
 
     const myToken = ++cancelToken;
     running.set(true);
     try {
-      const exec = await nativeApi.executeSql(
-        connId,
-        text,
-        selectedDatabase() || currentConn()?.database || null,
-      );
-      if (myToken !== cancelToken) return;
+      const exec = await nativeApi.executeSql(connId, text, runDb);
+      if (closed || myToken !== cancelToken) {
+        disposeRawResultSets(exec.results);
+        return;
+      }
 
-      results.set(exec.results);
+      const prevResults = results();
+      results.set(
+        exec.results.map((result) => ({
+          result,
+          connectionId: connId,
+          database: runDb,
+          schema: runSchema,
+          dialect: runDialect,
+        })),
+      );
+      disposeBoundResults(prevResults);
       const nextMsgs: MessageLine[] = [];
       let totalRows = 0;
       exec.results.forEach((res, idx) => {
         if (res.columns.length > 0) {
-          totalRows += res.rows.length;
+          totalRows += res.rowCount;
           nextMsgs.push({
             id: nextMsgId++,
             kind: "success",
             text: `[#${idx + 1}] ${t("query.query_returned", {
-              count: res.rows.length,
+              count: res.rowCount,
               ms: res.elapsedMs,
             })}`,
           });
@@ -261,9 +295,9 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const runExplain = async () => {
     const connId = await ensureActiveConnection();
-    if (!connId) return;
+    if (!connId || closed) return;
     const text = await resolveStatementToRun(false);
-    if (!text) return;
+    if (!text || closed) return;
 
     const myToken = ++cancelToken;
     running.set(true);
@@ -273,8 +307,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         text,
         selectedDatabase() || currentConn()?.database || null,
       );
-      if (myToken !== cancelToken) return;
+      if (closed || myToken !== cancelToken) {
+        if (res.datasetId != null) nativeApi.disposeDataset(res.datasetId);
+        return;
+      }
+      const prevExplain = explainResult();
       explainResult.set(res);
+      if (prevExplain?.datasetId != null) nativeApi.disposeDataset(prevExplain.datasetId);
       bottomTab.set("explain");
       pushMessage("info", `EXPLAIN completed in ${res.elapsedMs} ms`);
     } catch (err) {
@@ -417,12 +456,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const bottomTabs = (): TabOption[] => {
     const out: TabOption[] = [];
-    results().forEach((res, idx) => {
-      if (res.columns.length > 0) {
+    results().forEach((entry, idx) => {
+      if (entry.result.columns.length > 0) {
         out.push({
           id: `result-${idx}`,
           label: t("query.tab_results", { index: idx + 1 }),
-          badge: String(res.rows.length),
+          badge: String(entry.result.rowCount),
         });
       }
     });
@@ -694,22 +733,36 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             running={running()}
             activeResultIndex={activeResultIndex()}
             results={results()}
-            connectionId={selectedConnId()}
-            database={selectedDatabase() || currentConn()?.database || null}
-            schema={props.tab.schema ?? activeSchema() ?? null}
             dialect={currentDialect()}
-            onRefreshResultStatement={async (statement, idx) => {
-              const cid = selectedConnId();
-              if (!cid) return;
+            onRefreshResultStatement={async (entry, idx) => {
+              const origDatasetId = entry.result.datasetId;
+              if (!entry.connectionId || closed) return;
               const exec = await nativeApi.executeSql(
-                cid,
-                statement,
-                selectedDatabase() || currentConn()?.database || null,
+                entry.connectionId,
+                entry.result.statement,
+                entry.database,
               );
               const refreshed = exec.results[0];
-              if (refreshed) {
-                results.update((list) => list.map((item, i) => (i === idx ? refreshed : item)));
+              const currentSlot = results()[idx];
+              if (
+                closed ||
+                !refreshed ||
+                !currentSlot ||
+                currentSlot.result.datasetId !== origDatasetId
+              ) {
+                disposeRawResultSets(exec.results);
+                return;
               }
+              const nextEntry: BoundQueryResult = {
+                result: refreshed,
+                connectionId: entry.connectionId,
+                database: entry.database,
+                schema: entry.schema,
+                dialect: entry.dialect,
+              };
+              results.update((list) => list.map((item, i) => (i === idx ? nextEntry : item)));
+              if (origDatasetId != null) nativeApi.disposeDataset(origDatasetId);
+              disposeRawResultSets(exec.results.slice(1));
             }}
             messages={messages()}
             explainResult={explainResult()}

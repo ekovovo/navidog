@@ -25,18 +25,24 @@ export interface QueryMessage {
   text: string;
 }
 
+/** Query result set bound to the connection/database context that produced it. */
+export interface BoundQueryResult {
+  result: QueryResultSet;
+  connectionId: string;
+  database: string | null;
+  schema: string | null;
+  dialect: Dialect;
+}
+
 export interface QueryBottomPaneProps {
   bottomTab: string;
   bottomTabs: Array<{ id: string; label: string }>;
   onSelectBottomTab: (id: string) => void;
   running: boolean;
   activeResultIndex: number | null;
-  results: QueryResultSet[];
-  connectionId: string;
-  database: string | null;
-  schema: string | null;
+  results: BoundQueryResult[];
   dialect: Dialect;
-  onRefreshResultStatement: (statement: string, resultIndex: number) => Promise<void>;
+  onRefreshResultStatement: (entry: BoundQueryResult, resultIndex: number) => Promise<void>;
   messages: QueryMessage[];
   explainResult: QueryResultSet | null;
   history: SqlHistoryEntry[];
@@ -86,16 +92,16 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
       <If when={!props.running && props.activeResultIndex !== null}>
         {() => {
           const idx = props.activeResultIndex!;
-          const res = () => props.results[idx];
+          const entry = () => props.results[idx];
           return (
-            <If when={Boolean(res())}>
+            <If when={Boolean(entry())}>
               <QueryResultEditor
-                result={res()!}
-                connectionId={props.connectionId}
-                database={props.database}
-                schema={props.schema}
-                dialect={props.dialect}
-                onApplied={(stmt) => props.onRefreshResultStatement(stmt, idx)}
+                result={entry()!.result}
+                connectionId={entry()!.connectionId}
+                database={entry()!.database}
+                schema={entry()!.schema}
+                dialect={entry()!.dialect}
+                onApplied={() => props.onRefreshResultStatement(entry()!, idx)}
               />
             </If>
           );
@@ -148,8 +154,9 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
         <If when={props.explainResult}>
           {(exp) => (
             <DataGrid
+              datasetId={exp().datasetId ?? null}
+              rowCount={exp().rowCount}
               columns={exp().columns}
-              rows={exp().rows}
               dialect={props.dialect}
               tableName="explain_plan"
             />

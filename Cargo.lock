@@ -2012,6 +2012,7 @@ name = "navidog-data-table"
 version = "0.1.0"
 dependencies = [
  "log",
+ "navidog-db",
  "nsh-base",
  "nsh-core",
  "rustc-hash",

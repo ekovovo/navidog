@@ -60,7 +60,7 @@ export {
   DataGrid,
   type CopyFormat,
   type DataGridProps,
-  type StagedRowVisuals,
+  type DatasetMutationSummary,
 } from "./DataGrid";
 export {
   MenuBar,

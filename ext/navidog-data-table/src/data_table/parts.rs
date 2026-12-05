@@ -103,8 +103,16 @@ parts! {
     /// The row a context menu was asked for where cells do not select,
     /// until the next press, after `row`.
     row_active => RowActive,
+    /// A row staged for deletion in a Rust `GridDataset`, after `row`.
+    row_deleted => RowDeleted,
+    /// A newly inserted pending row in a Rust `GridDataset`, after `row`.
+    row_inserted => RowInserted,
     /// Every body cell.
     cell => Cell,
+    /// A cell holding SQL `NULL`, after `cell`.
+    cell_null => CellNull,
+    /// A cell with a staged local modification, after `cell`.
+    cell_dirty => CellDirty,
     /// The selected cell (`cellSelectable`), after `cell`.
     cell_selected => CellSelected,
     /// The cell a context menu was asked for, until the next press, after
@@ -113,6 +121,10 @@ parts! {
     /// The cells of the selected column (a title pressed), after
     /// `cell`.
     cell_column_selected => CellColumnSelected,
+    /// The floating inline editor container above `hit_layer`.
+    cell_editor => CellEditor,
+    /// The native text input inside the inline cell editor.
+    cell_editor_input => CellEditorInput,
     /// The row header cells (`rowHeader`): row numbers, which select rows.
     row_header => RowHeader,
     /// A highlighted row number, after `rowHeader`.

@@ -10,8 +10,9 @@ use navidog_core::{
     KeyringStore, QueryStore, SqlHistoryEntry, SqlSnippet, parse_connection_uri,
 };
 use navidog_db::{
-    ConnectSecrets, Driver, MaintenanceAction, ObjectKind, RowChange, Session, TableMetadata,
-    TableReadRequest, build_row_change_sql,
+    CellValue, ConnectSecrets, Driver, GridDataset, MaintenanceAction, ObjectKind, ResultColumn,
+    RowChange, Session, TableMetadata, TableReadRequest, build_row_change_sql, get_dataset,
+    insert_dataset, remove_dataset,
 };
 use navidog_mysql::MySqlDriver;
 use navidog_postgres::PostgresDriver;
@@ -27,6 +28,7 @@ fn native(registry: &mut Registry) {
     registry
         .module::<NavidogConfig>()
         .module::<NavidogDb>()
+        .module::<NavidogDataset>()
         .module::<NavidogSql>()
         .module::<NavidogSchema>();
 }
@@ -185,6 +187,38 @@ struct ConnectionStatusResult {
 struct ParsedUriResult {
     config: ConnectionConfig,
     password: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageDatasetMeta {
+    dataset_id: u64,
+    columns: Vec<ResultColumn>,
+    row_count: usize,
+    total_rows: Option<u64>,
+    elapsed_ms: u64,
+    executed_sql: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueryResultDatasetMeta {
+    dataset_id: Option<u64>,
+    statement: String,
+    columns: Vec<ResultColumn>,
+    row_count: usize,
+    affected_rows: u64,
+    elapsed_ms: u64,
+    message: String,
+    editable_table: Option<String>,
+    editable_schema: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueryExecutionMeta {
+    results: Vec<QueryResultDatasetMeta>,
+    total_elapsed_ms: u64,
 }
 
 /// Persistent connection configs, groups, OS keyring secrets, snippets, and SQL history.
@@ -736,7 +770,8 @@ impl NavidogDb {
         .await
     }
 
-    /// Reads a paginated, filtered, multi-sorted page of rows from a table.
+    /// Reads a paginated, filtered, multi-sorted page into the in-process Rust dataset store
+    /// and returns lightweight metadata (no row payload crosses JSON/JS).
     pub async fn read_page(
         connection_id: String,
         request_json: String,
@@ -746,7 +781,17 @@ impl NavidogDb {
             serde_json::from_str(&request_json).map_err(|e| format!("invalid page request: {e}"))?;
         run_bg(async move {
             let page = session.read_page(&req).await.map_err(|e| format!("{e:#}"))?;
-            to_json(&page)
+            let row_count = page.rows.len();
+            let columns = page.columns.clone();
+            let dataset_id = insert_dataset(GridDataset::new(page.columns, page.rows));
+            to_json(&PageDatasetMeta {
+                dataset_id,
+                columns,
+                row_count,
+                total_rows: page.total_rows,
+                elapsed_ms: page.elapsed_ms,
+                executed_sql: page.executed_sql,
+            })
         })
         .await
     }
@@ -761,6 +806,25 @@ impl NavidogDb {
         let d = parse_dialect(&dialect)?;
         let changes: Vec<RowChange> =
             serde_json::from_str(&changes_json).map_err(|e| format!("invalid row changes: {e}"))?;
+        let stmts = build_row_change_sql(d, schema.as_deref(), &table, &changes)
+            .map_err(|e| format!("{e:#}"))?;
+        to_json(&stmts)
+    }
+
+    /// Previews dialect-accurate SQL statements directly from a Rust `GridDataset`.
+    pub fn preview_dataset_changes(
+        dataset_id: u64,
+        dialect: String,
+        schema: Option<String>,
+        table: String,
+    ) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let changes = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?
+            .build_row_changes();
         let stmts = build_row_change_sql(d, schema.as_deref(), &table, &changes)
             .map_err(|e| format!("{e:#}"))?;
         to_json(&stmts)
@@ -787,7 +851,38 @@ impl NavidogDb {
         .await
     }
 
-    /// Executes one or more SQL statements and logs the run in SQL history.
+    /// Applies staged edits directly from a Rust `GridDataset` inside a single transaction.
+    pub async fn apply_dataset_changes(
+        connection_id: String,
+        dataset_id: u64,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let changes = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?
+            .build_row_changes();
+        run_bg(async move {
+            let executed = session
+                .apply_changes(database.as_deref(), schema.as_deref(), &table, &changes)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            // Fold committed changes into base_rows immediately so a subsequent refresh
+            // failure can never replay already-committed inserts/updates/deletes.
+            if let Ok(mut guard) = ds.write() {
+                guard.mark_changes_applied();
+            }
+            to_json(&executed)
+        })
+        .await
+    }
+
+    /// Executes one or more SQL statements, stores result sets in the Rust dataset store,
+    /// and logs the run in SQL history.
     pub async fn execute_sql(
         connection_id: String,
         database: Option<String>,
@@ -850,7 +945,34 @@ impl NavidogDb {
                         ),
                         500,
                     );
-                    to_json(&exec)
+                    let meta_results: Vec<QueryResultDatasetMeta> = exec
+                        .results
+                        .into_iter()
+                        .map(|r| {
+                            let row_count = r.rows.len();
+                            let columns = r.columns.clone();
+                            let dataset_id = if !r.columns.is_empty() {
+                                Some(insert_dataset(GridDataset::new(r.columns, r.rows)))
+                            } else {
+                                None
+                            };
+                            QueryResultDatasetMeta {
+                                dataset_id,
+                                statement: r.statement,
+                                columns,
+                                row_count,
+                                affected_rows: r.affected_rows,
+                                elapsed_ms: r.elapsed_ms,
+                                message: r.message,
+                                editable_table: r.editable_table,
+                                editable_schema: r.editable_schema,
+                            }
+                        })
+                        .collect();
+                    to_json(&QueryExecutionMeta {
+                        results: meta_results,
+                        total_elapsed_ms: exec.total_elapsed_ms,
+                    })
                 }
                 Err(err) => {
                     let msg = format!("{err:#}");
@@ -873,7 +995,7 @@ impl NavidogDb {
         .await
     }
 
-    /// Runs `EXPLAIN` / `EXPLAIN QUERY PLAN` for a SQL statement.
+    /// Runs `EXPLAIN` / `EXPLAIN QUERY PLAN` for a SQL statement and stores the plan in the dataset store.
     pub async fn explain_sql(
         connection_id: String,
         database: Option<String>,
@@ -885,7 +1007,24 @@ impl NavidogDb {
                 .explain_sql(database.as_deref(), &sql)
                 .await
                 .map_err(|e| format!("{e:#}"))?;
-            to_json(&plan)
+            let row_count = plan.rows.len();
+            let columns = plan.columns.clone();
+            let dataset_id = if !plan.columns.is_empty() {
+                Some(insert_dataset(GridDataset::new(plan.columns, plan.rows)))
+            } else {
+                None
+            };
+            to_json(&QueryResultDatasetMeta {
+                dataset_id,
+                statement: plan.statement,
+                columns,
+                row_count,
+                affected_rows: plan.affected_rows,
+                elapsed_ms: plan.elapsed_ms,
+                message: plan.message,
+                editable_table: plan.editable_table,
+                editable_schema: plan.editable_schema,
+            })
         })
         .await
     }
@@ -1064,6 +1203,186 @@ impl NavidogDb {
                 .map_err(|e| format!("{e:#}"))
         })
         .await
+    }
+}
+
+/// In-process tabular dataset operations (on-demand cell/row inspection, staged mutations,
+/// clipboard matrix copy/paste, and explicit disposal) without shipping full row arrays to JS.
+#[module]
+pub struct NavidogDataset;
+
+#[module]
+impl NavidogDataset {
+    /// Frees a dataset handle and its backing rows from Rust memory.
+    pub fn dispose(dataset_id: u64) -> bool {
+        remove_dataset(dataset_id)
+    }
+
+    /// Returns lightweight row count and pending staged-edit counts for a dataset.
+    pub fn stats(dataset_id: u64) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let guard = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        to_json(&guard.stats())
+    }
+
+    /// Reads one typed `CellValue` on demand.
+    pub fn get_cell(dataset_id: u64, row: u32, col: u32) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let guard = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        to_json(&guard.cell(row as usize, col as usize))
+    }
+
+    /// Reads lossless cell text, kind, and raw bytes (if binary) without JS numeric rounding.
+    pub fn get_cell_detail(dataset_id: u64, row: u32, col: u32) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let guard = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        to_json(&guard.cell_detail(row as usize, col as usize))
+    }
+
+    /// Reads one row's values, original values, dirty columns, and delete status (Inspector Row Details).
+    pub fn get_row_snapshot(dataset_id: u64, row: u32) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let guard = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        to_json(&guard.row_snapshot(row as usize))
+    }
+
+    /// Sets a single cell to a typed `CellValue` JSON payload and returns updated `DatasetStats`.
+    pub fn set_cell(
+        dataset_id: u64,
+        row: u32,
+        col: u32,
+        value_json: String,
+    ) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let value: CellValue = serde_json::from_str(&value_json)
+            .map_err(|e| format!("invalid cell value JSON: {e}"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.set_cell_value(row as usize, col as usize, value);
+        to_json(&guard.stats())
+    }
+
+    /// Commits raw text input into a single cell (preserving SQL/existing type) and returns `DatasetStats`.
+    pub fn set_cell_input(
+        dataset_id: u64,
+        row: u32,
+        col: u32,
+        text: String,
+    ) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.set_cell_from_input(row as usize, col as usize, &text);
+        to_json(&guard.stats())
+    }
+
+    /// Appends a blank pending insert row and returns updated `DatasetStats`.
+    pub fn add_row(dataset_id: u64) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.add_empty_row();
+        to_json(&guard.stats())
+    }
+
+    /// Duplicates an existing row into pending inserts and returns updated `DatasetStats`.
+    pub fn duplicate_row(dataset_id: u64, row: u32) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.duplicate_row(row as usize);
+        to_json(&guard.stats())
+    }
+
+    /// Marks or toggles row deletion (and drops pending inserted rows), returning `DatasetStats`.
+    pub fn delete_rows(
+        dataset_id: u64,
+        rows: Vec<u32>,
+        toggle: bool,
+    ) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.delete_rows(&indices, toggle);
+        to_json(&guard.stats())
+    }
+
+    /// Discards all staged edits, pending inserts, and pending deletes, returning `DatasetStats`.
+    pub fn discard_changes(dataset_id: u64) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.discard_changes();
+        to_json(&guard.stats())
+    }
+
+    /// Applies a TSV clipboard matrix directly into the dataset in Rust and returns `DatasetStats`.
+    pub fn paste_tsv(
+        dataset_id: u64,
+        text: String,
+        anchor_row: u32,
+        anchor_col: u32,
+        display_to_orig: Vec<u32>,
+        treat_null_literal: bool,
+    ) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let map: Vec<usize> = display_to_orig.into_iter().map(|c| c as usize).collect();
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.apply_tsv_paste(
+            &text,
+            anchor_row as usize,
+            anchor_col as usize,
+            &map,
+            treat_null_literal,
+        );
+        to_json(&guard.stats())
+    }
+
+    /// Formats a rectangular selection (`tsv`, `csv`, `json`, `insert`) directly from Rust memory.
+    pub fn format_selection(
+        dataset_id: u64,
+        format: String,
+        rows: Vec<u32>,
+        cols: Vec<u32>,
+        dialect: String,
+        table: String,
+    ) -> Result<String, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let row_indices: Vec<usize> = rows.into_iter().map(|r| r as usize).collect();
+        let col_indices: Vec<usize> = cols.into_iter().map(|c| c as usize).collect();
+        let guard = ds
+            .read()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        Ok(guard.format_selection(&format, &row_indices, &col_indices, &dialect, &table))
     }
 }
 

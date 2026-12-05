@@ -88,6 +88,9 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
         ddl(),
         props.tab.database ?? c.database ?? null,
       );
+      for (const r of exec.results) {
+        if (r.datasetId != null) nativeApi.disposeDataset(r.datasetId);
+      }
       originalDdl.set(ddl());
       successMsg.set(`Applied (${exec.totalElapsedMs} ms).`);
       await refreshAllObjects(c.id, props.tab.database ?? c.database ?? null, props.tab.schema ?? null);

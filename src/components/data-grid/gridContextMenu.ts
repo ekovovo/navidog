@@ -1,8 +1,6 @@
-import { Clipboard } from "nsh";
 import { t } from "nsh/i18n";
 import type { DataTableContextMenu } from "navidog-data-table";
 import { showContextMenu } from "../../lib/contextMenu";
-import { formatCellDisplay, type CellValue } from "../../lib/native";
 import type { CopyFormat } from "./gridUtils";
 
 export interface ColumnHeaderMenuParams {
@@ -74,12 +72,13 @@ export function showColumnHeaderContextMenu(p: ColumnHeaderMenuParams): void {
 
 export interface GridContextMenuParams {
   ev: DataTableContextMenu;
-  rows: CellValue[][];
+  rowCount: number;
   editable: boolean;
   multiRows: number[];
   hasBatchPaste: boolean;
   onStartEdit: (row: number, col: number) => void;
   onSetNull: (row: number, col: number) => void;
+  onCopyCell: (row: number, col: number) => void;
   onInspectCell?: (row: number, col: number) => void;
   onCopy: (format: CopyFormat) => void;
   onPaste: () => void;
@@ -90,10 +89,10 @@ export interface GridContextMenuParams {
 
 /** Shows the native right-click context menu for DataGrid cells and rows. */
 export function showGridContextMenu(p: GridContextMenuParams): void {
-  const { ev, rows, editable, multiRows } = p;
+  const { ev, rowCount, editable, multiRows } = p;
   const row = ev.row;
   const col = ev.column;
-  const hasCell = row != null && col != null && row >= 0 && row < rows.length;
+  const hasCell = row != null && col != null && row >= 0 && row < rowCount;
   const targetRows =
     multiRows.length > 0 && row != null && multiRows.includes(row)
       ? multiRows
@@ -126,12 +125,7 @@ export function showGridContextMenu(p: GridContextMenuParams): void {
         ? {
             label: t("ctx.copy_cell"),
             shortcut: "mod+c",
-            onSelect: () => {
-              const cell = rows[row!]?.[col!];
-              void Clipboard.writeText(
-                cell && cell.type !== "null" ? formatCellDisplay(cell) : "NULL",
-              );
-            },
+            onSelect: () => p.onCopyCell(row!, col!),
           }
         : null,
       { label: t("grid.copy_tsv"), onSelect: () => p.onCopy("tsv") },
@@ -151,7 +145,7 @@ export function showGridContextMenu(p: GridContextMenuParams): void {
       editable && p.onInsertRow
         ? { label: t("ctx.insert_row"), onSelect: () => p.onInsertRow?.() }
         : null,
-      editable && p.onDuplicateRow && row != null && row >= 0 && row < rows.length
+      editable && p.onDuplicateRow && row != null && row >= 0 && row < rowCount
         ? { label: t("ctx.duplicate_row"), onSelect: () => p.onDuplicateRow?.(row) }
         : null,
       editable && p.onDeleteRows && targetRows.length > 0

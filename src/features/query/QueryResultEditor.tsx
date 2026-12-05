@@ -7,22 +7,14 @@ import {
   IconButton,
   ModalDialog,
   Separator,
-  type StagedRowVisuals,
+  type DatasetMutationSummary,
 } from "../../components";
 import {
   nativeApi,
-  parseCellFromInput,
-  type CellValue,
   type Dialect,
   type QueryResultSet,
-  type RowChange,
 } from "../../lib/native";
 import { getConnectionById } from "../../stores/connections";
-
-interface PendingInsertRow {
-  tempId: number;
-  cells: CellValue[];
-}
 
 export interface QueryResultEditorProps {
   result: QueryResultSet;
@@ -34,178 +26,70 @@ export interface QueryResultEditorProps {
 }
 
 /**
- * Editable DataGrid for single-table SELECT query results, mirroring TableViewer's
- * transactional staged edits (cell edit, insert, duplicate, delete, SQL preview, apply/discard).
+ * Editable DataGrid for single-table SELECT query results backed directly by the
+ * in-process Rust `GridDataset` (transactional staged edits, SQL preview, apply/discard).
  */
 export function QueryResultEditor(props: QueryResultEditorProps) {
-  const cellOverrides = signal<Map<string, CellValue>>(new Map());
-  const deletedBaseRows = signal<Set<number>>(new Set());
-  const insertedRows = signal<PendingInsertRow[]>([]);
+  const datasetRev = signal(1);
+  const rowCount = signal(props.result.rowCount);
+  const pendingChangeCount = signal(0);
   const selectedRows = signal<number[]>([]);
   const applying = signal(false);
   const errorMsg = signal<string | null>(null);
   const previewOpen = signal(false);
   const previewSqlLines = signal<string[]>([]);
-  let nextInsertId = 1;
 
-  // Reset staged edits whenever a fresh result object arrives
+  // Sync local summary signals from the native Rust dataset (preserving staged edits across tab switches)
   effect(() => {
-    void props.result;
-    cellOverrides.set(new Map());
-    deletedBaseRows.set(new Set());
-    insertedRows.set([]);
+    const res = props.result;
+    const dsId = res.datasetId;
+    if (dsId != null) {
+      try {
+        const stats = nativeApi.datasetStats(dsId);
+        datasetRev.set(stats.rev);
+        rowCount.set(stats.rowCount);
+        pendingChangeCount.set(stats.pendingChanges);
+      } catch {
+        datasetRev.set(1);
+        rowCount.set(res.rowCount);
+        pendingChangeCount.set(0);
+      }
+    } else {
+      datasetRev.set(1);
+      rowCount.set(res.rowCount);
+      pendingChangeCount.set(0);
+    }
     selectedRows.set([]);
     errorMsg.set(null);
   });
 
   const editableTable = () => props.result.editableTable ?? null;
   const effectiveSchema = () => props.result.editableSchema ?? props.schema ?? null;
-  const canEdit = () => Boolean(editableTable() && props.connectionId);
+  const canEdit = () =>
+    Boolean(editableTable() && props.connectionId && props.result.datasetId != null);
 
-  const mergedRows = (): CellValue[][] => {
-    const base = props.result.rows;
-    const overrides = cellOverrides();
-    const out: CellValue[][] = base.map((row, rIdx) =>
-      row.map((cell, cIdx) => overrides.get(`${rIdx}:${cIdx}`) ?? cell),
-    );
-    for (const ins of insertedRows()) {
-      out.push(ins.cells);
-    }
-    return out;
-  };
-
-  const stagedVisuals = (): StagedRowVisuals => {
-    const baseLen = props.result.rows.length;
-    const insertedSet = new Set<number>();
-    insertedRows().forEach((_, i) => insertedSet.add(baseLen + i));
-    return {
-      deletedRows: deletedBaseRows(),
-      insertedRows: insertedSet,
-      dirtyCells: new Set<string>(cellOverrides().keys()),
-    };
-  };
-
-  const buildRowChanges = (): RowChange[] => {
-    const cols = props.result.columns;
-    const pkCols = cols.filter((c) => c.primaryKey);
-    const keyCols = pkCols.length > 0 ? pkCols : cols;
-    const changes: RowChange[] = [];
-    const overrides = cellOverrides();
-    const deleted = deletedBaseRows();
-
-    const rowKeyMap = (row: CellValue[]): Record<string, CellValue> => {
-      const key: Record<string, CellValue> = {};
-      for (const kc of keyCols) {
-        const idx = cols.findIndex((c) => c.name === kc.name);
-        if (idx >= 0) key[kc.name] = row[idx];
-      }
-      return key;
-    };
-
-    for (const rIdx of deleted) {
-      const origRow = props.result.rows[rIdx];
-      if (!origRow) continue;
-      changes.push({ kind: "delete", key: rowKeyMap(origRow) });
-    }
-
-    const modifiedRows = new Set<number>();
-    for (const key of overrides.keys()) {
-      const rIdx = Number(key.split(":")[0]);
-      if (!deleted.has(rIdx)) modifiedRows.add(rIdx);
-    }
-    for (const rIdx of modifiedRows) {
-      const origRow = props.result.rows[rIdx];
-      if (!origRow) continue;
-      const patch: Record<string, CellValue> = {};
-      cols.forEach((col, cIdx) => {
-        const val = overrides.get(`${rIdx}:${cIdx}`);
-        if (val !== undefined) patch[col.name] = val;
-      });
-      if (Object.keys(patch).length > 0) {
-        changes.push({ kind: "update", key: rowKeyMap(origRow), changes: patch });
-      }
-    }
-
-    for (const ins of insertedRows()) {
-      const values: Record<string, CellValue> = {};
-      cols.forEach((col, cIdx) => {
-        const cell = ins.cells[cIdx];
-        if (cell && cell.type !== "null") {
-          values[col.name] = cell;
-        }
-      });
-      changes.push({ kind: "insert", values });
-    }
-    return changes;
-  };
-
-  const pendingChangeCount = () => buildRowChanges().length;
-
-  const handleCellEdit = (row: number, col: number, value: CellValue) => {
-    const baseLen = props.result.rows.length;
-    if (row >= baseLen) {
-      const insIdx = row - baseLen;
-      insertedRows.update((list) =>
-        list.map((item, idx) => {
-          if (idx !== insIdx) return item;
-          const nextCells = [...item.cells];
-          nextCells[col] = value;
-          return { ...item, cells: nextCells };
-        }),
-      );
-      return;
-    }
-    cellOverrides.update((prev) => {
-      const next = new Map(prev);
-      next.set(`${row}:${col}`, value);
-      return next;
-    });
+  const applyMutationStats = (stats: DatasetMutationSummary) => {
+    datasetRev.set(stats.rev);
+    rowCount.set(stats.rowCount);
+    pendingChangeCount.set(stats.pendingChanges);
   };
 
   const addNewRow = () => {
-    const cols = props.result.columns;
-    if (cols.length === 0) return;
-    insertedRows.update((list) => [
-      ...list,
-      { tempId: nextInsertId++, cells: cols.map(() => ({ type: "null" })) },
-    ]);
+    const dsId = props.result.datasetId;
+    if (dsId == null) return;
+    applyMutationStats(nativeApi.addDatasetRow(dsId));
   };
 
   const duplicateRowAt = (rowIdx: number) => {
-    const src = mergedRows()[rowIdx];
-    if (!src) return;
-    insertedRows.update((list) => [
-      ...list,
-      { tempId: nextInsertId++, cells: src.map((c) => ({ ...c })) },
-    ]);
-  };
-
-  const handleBatchPaste = (patches: Array<{ row: number; col: number; text: string | null }>) => {
-    const cols = props.result.columns;
-    for (const p of patches) {
-      if (p.col < 0 || p.col >= cols.length) continue;
-      const current = mergedRows()[p.row]?.[p.col];
-      const nextVal: CellValue =
-        p.text === null ? { type: "null" } : parseCellFromInput(p.text, current);
-      while (p.row >= mergedRows().length) {
-        addNewRow();
-      }
-      handleCellEdit(p.row, p.col, nextVal);
-    }
+    const dsId = props.result.datasetId;
+    if (dsId == null) return;
+    applyMutationStats(nativeApi.duplicateDatasetRow(dsId, rowIdx));
   };
 
   const deleteRowsByIndex = (indices: number[]) => {
-    const baseLen = props.result.rows.length;
-    const baseToDelete = new Set(deletedBaseRows());
-    const insToDelete = new Set<number>();
-    for (const r of indices) {
-      if (r < baseLen) baseToDelete.add(r);
-      else insToDelete.add(r - baseLen);
-    }
-    deletedBaseRows.set(baseToDelete);
-    if (insToDelete.size > 0) {
-      insertedRows.update((list) => list.filter((_, idx) => !insToDelete.has(idx)));
-    }
+    const dsId = props.result.datasetId;
+    if (dsId == null || indices.length === 0) return;
+    applyMutationStats(nativeApi.deleteDatasetRows(dsId, indices, false));
   };
 
   const deleteSelectedRows = () => {
@@ -215,19 +99,19 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
   };
 
   const discardChanges = () => {
-    cellOverrides.set(new Map());
-    deletedBaseRows.set(new Set());
-    insertedRows.set([]);
+    const dsId = props.result.datasetId;
+    if (dsId == null) return;
+    applyMutationStats(nativeApi.discardDatasetChanges(dsId));
     errorMsg.set(null);
   };
 
   const openSqlPreview = () => {
     const table = editableTable();
-    if (!table) return;
-    const changes = buildRowChanges();
-    if (changes.length === 0) return;
+    const dsId = props.result.datasetId;
+    if (!table || dsId == null || pendingChangeCount() === 0) return;
     try {
-      const stmts = nativeApi.previewChanges(props.dialect, effectiveSchema(), table, changes);
+      const stmts = nativeApi.previewDatasetChanges(dsId, props.dialect, effectiveSchema(), table);
+      if (stmts.length === 0) return;
       previewSqlLines.set(stmts);
       previewOpen.set(true);
     } catch (err) {
@@ -237,21 +121,23 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
 
   const applyChanges = async () => {
     const table = editableTable();
-    if (!table || !props.connectionId) return;
-    const changes = buildRowChanges();
-    if (changes.length === 0) return;
+    const dsId = props.result.datasetId;
+    if (!table || !props.connectionId || dsId == null || pendingChangeCount() === 0) return;
     applying.set(true);
     errorMsg.set(null);
     try {
-      await nativeApi.applyChanges(
+      await nativeApi.applyDatasetChanges(
         props.connectionId,
+        dsId,
         table,
-        changes,
         props.database,
         effectiveSchema(),
       );
+      // Sync cleared pending state immediately so a refresh failure cannot replay committed inserts.
+      if (props.result.datasetId === dsId) {
+        applyMutationStats(nativeApi.datasetStats(dsId));
+      }
       previewOpen.set(false);
-      discardChanges();
       await props.onApplied(props.result.statement);
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
@@ -277,18 +163,17 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
       </If>
 
       <DataGrid
+        datasetId={props.result.datasetId ?? null}
+        datasetRev={datasetRev()}
+        rowCount={rowCount()}
         columns={props.result.columns}
-        rows={mergedRows()}
-        originalRows={props.result.rows}
         dialect={props.dialect}
         tableName={editableTable() ?? "query_result"}
         connectionName={getConnectionById(props.connectionId)?.name ?? null}
         database={props.database}
         schema={effectiveSchema()}
         editable={canEdit() && !applying()}
-        stagedVisuals={canEdit() ? stagedVisuals() : undefined}
-        onCellEdit={canEdit() ? handleCellEdit : undefined}
-        onBatchPaste={canEdit() ? handleBatchPaste : undefined}
+        onDatasetMutated={canEdit() ? applyMutationStats : undefined}
         onSelectionChange={(_, multi) => selectedRows.set(multi)}
         onInsertRow={canEdit() ? addNewRow : undefined}
         onDuplicateRow={canEdit() ? duplicateRowAt : undefined}
@@ -350,7 +235,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
               tone="neutral"
             />
             <Text class="font-mono text-[11px] text-muted-foreground">
-              {props.result.rows.length} rows · {props.result.elapsedMs} ms
+              {rowCount()} rows · {props.result.elapsedMs} ms
             </Text>
           </View>
         </View>

@@ -172,6 +172,14 @@ pub struct DataTableColumn {
     /// text starting with `-` or `−`.
     #[prop(skip_none)]
     pub negative_class: Option<SharedString>,
+    /// Zero-based column ordinal in a bound Rust `GridDataset` (defaults to the
+    /// column's index in `columns`). Allows O(1) lookup even when columns are
+    /// reordered, hidden, or share duplicate SQL names.
+    #[prop(skip_none)]
+    pub data_index: Option<u32>,
+    /// Enables tabular (monospaced) numeric figures on native Rust cell text.
+    #[prop(default)]
+    pub tabular_nums: bool,
 }
 
 /// A label above columns: `span` of them, in order.
@@ -417,6 +425,25 @@ pub struct DataTableDump {
     pub rows: Vec<Vec<String>>,
 }
 
+/// Lightweight notification emitted when a native Rust inline cell edit commits into
+/// a bound `GridDataset`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, JsObject)]
+#[non_exhaustive]
+pub struct DataTableCellEdit {
+    /// Zero-based row index edited.
+    pub row: u32,
+    /// Zero-based index in `columns`.
+    pub column: u32,
+    /// Original column ordinal in the bound `GridDataset`.
+    pub orig_column: u32,
+    /// Updated dataset revision counter.
+    pub rev: u64,
+    /// Updated total row count (base + inserted).
+    pub row_count: u32,
+    /// Updated pending staged-change count.
+    pub pending_changes: u32,
+}
+
 /// A table of rows and columns that scrolls both ways over any number of
 /// either: only the cells in view are made, so a table of a million rows and
 /// of ten thousand columns scrolls as a small one does (past a few million
@@ -444,6 +471,19 @@ pub struct DataTableProps {
     /// the columns index. Numbers, booleans and strings show as text.
     #[prop(default)]
     pub data: Prop<DataTableRows>,
+    /// Optional handle ID into the in-process Rust `navidog-db` `DatasetStore`.
+    /// When set, the table reads row counts, cell text, and staged visual states
+    /// directly from Rust memory with zero JSON/JS row marshaling.
+    pub dataset_id: Prop<Option<u64>>,
+    /// External mutation revision for `datasetId`; bump whenever TSX triggers a
+    /// Rust dataset mutation (insert/delete/paste/discard/drawer save) so visible
+    /// cells refresh immediately without passing row arrays.
+    #[prop(default)]
+    pub dataset_rev: Prop<u64>,
+    /// Enables native Rust inline cell editing on double-click / Enter without
+    /// crossing into JS per keystroke.
+    #[prop(default)]
+    pub editable: Prop<bool>,
     /// How many rows there are, when the app holds only some in `data`
     /// (default the rows from `dataStart` that `data` has).
     pub row_count: Prop<Option<u32>>,
@@ -635,6 +675,12 @@ pub enum DataTableEvent {
     /// `hasMore` and not `loading`: load more (once for each number of
     /// rows).
     LoadMore,
+    /// A native Rust inline cell edit or NULL assignment mutated the bound `GridDataset`.
+    #[args(edit)]
+    CellEditCommit(DataTableCellEdit),
+    /// Native Rust inline editing started (`Some`) or ended (`None`).
+    #[args(cell)]
+    EditingChange(Option<DataTableCellPosition>),
 }
 
 /// The methods of a [`DataTable`]'s ref.
@@ -729,6 +775,21 @@ impl DataTableApi {
     /// Takes the keyboard from the table.
     pub fn blur(&self) {
         self.dt.set_focus(false);
+    }
+
+    /// Starts native Rust inline cell editing on `(row, column)` when `editable` is true.
+    pub fn start_edit(&self, row: u32, column: u32) {
+        self.dt.start_edit(row as usize, column as usize);
+    }
+
+    /// Cancels any active native Rust inline cell edit without committing.
+    pub fn cancel_edit(&self) {
+        self.dt.cancel_edit();
+    }
+
+    /// Sets `(row, column)` to SQL `NULL` directly in the bound Rust `GridDataset`.
+    pub fn set_cell_null(&self, row: u32, column: u32) {
+        self.dt.set_cell_null(row as usize, column as usize);
     }
 }
 

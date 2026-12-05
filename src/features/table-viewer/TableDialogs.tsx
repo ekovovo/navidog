@@ -43,7 +43,11 @@ export function TableDialogs(props: TableDialogsProps) {
       >
         <View class="h-72 overflow-hidden rounded-md border border-border">
           <CodeEditor
-            value={props.previewSqlLines.join(";\n\n") + (props.previewSqlLines.length > 0 ? ";" : "")}
+            value={
+              props.previewSqlLines.length > 0
+                ? props.previewSqlLines.map((s) => s.replace(/;+\s*$/, "")).join(";\n\n") + ";"
+                : ""
+            }
             language="sql"
             readOnly
           />

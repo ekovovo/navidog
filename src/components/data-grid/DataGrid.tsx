@@ -1,18 +1,15 @@
 import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
-import { Input as BaseInput } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
   DataGridOps,
   DataTable,
-  type DataTableCellClass,
   type DataTableColumn,
   type DataTableContextMenu,
   type DataTableRef,
   type DataTableSelection,
 } from "navidog-data-table";
 import {
-  formatCellDisplay,
-  type CellValue,
+  nativeApi,
   type Dialect,
   type ResultColumn,
   type SortSpec,
@@ -33,37 +30,41 @@ import { Icon } from "../Icon";
 import { showColumnHeaderContextMenu, showGridContextMenu } from "./gridContextMenu";
 import { GridToolbar } from "./GridToolbar";
 import {
-  buildCellText,
   classifyColumnType,
   estimateColumnWidth,
   isNumericType,
   normalizeSortDirection,
-  parseInlineValue,
   toRustSortJson,
   type CopyFormat,
-  type StagedRowVisuals,
 } from "./gridUtils";
 
-export type { CopyFormat, StagedRowVisuals } from "./gridUtils";
+export type { CopyFormat } from "./gridUtils";
+
+export interface DatasetMutationSummary {
+  rev: number;
+  rowCount: number;
+  pendingChanges: number;
+}
 
 export interface DataGridProps {
+  /** In-process Rust `GridDataset` handle ID (zero-copy cell reads and native inline editing). */
+  datasetId: number | null;
+  /** External revision bumped whenever TSX invokes a Rust dataset mutation. */
+  datasetRev?: number;
+  /** Total visible rows (base + pending inserted) in the bound dataset. */
+  rowCount: number;
   columns: ResultColumn[];
-  rows: CellValue[][];
   dialect?: Dialect;
   tableName?: string;
   connectionName?: string | null;
   database?: string | null;
   schema?: string | null;
-  /** Optional unedited base rows so Row Details preserves original column types while editing. */
-  originalRows?: CellValue[][];
   sorts?: SortSpec[];
   onSortsChange?: (next: SortSpec[]) => void;
   editable?: boolean;
-  stagedVisuals?: StagedRowVisuals;
   loading?: boolean;
   emptyText?: string;
-  onCellEdit?: (row: number, col: number, value: CellValue) => void;
-  onBatchPaste?: (patches: Array<{ row: number; col: number; text: string | null }>) => void;
+  onDatasetMutated?: (stats: DatasetMutationSummary) => void;
   onSelectionChange?: (selection: DataTableSelection | null, multiRows: number[]) => void;
   onInspectCell?: (row: number, col: number) => void;
   onInsertRow?: () => void;
@@ -79,9 +80,9 @@ export interface DataGridProps {
 let nextGridScopeSeq = 1;
 
 /**
- * Database DataGrid over the custom Rust `navidog-data-table` extension.
- * Renders the inline field editor on `DataTable`'s floating overlay layer above `hit_layer`,
- * so single-clicks inside the active editor move the caret naturally instead of exiting edit mode.
+ * High-performance Database DataGrid backed directly by the in-process Rust `GridDataset`
+ * and pure-Rust `navidog-data-table` cell renderer + native Rust inline cell editor.
+ * Zero row arrays cross JSON or QuickJS during load, scroll, selection, or inline editing.
  */
 export function DataGrid(props: DataGridProps) {
   const scopeId = `grid-${nextGridScopeSeq++}`;
@@ -89,8 +90,6 @@ export function DataGrid(props: DataGridProps) {
   const selection = signal<DataTableSelection | null>(null);
   const multiRows = signal<number[]>([]);
   const editingCell = signal<{ row: number; col: number } | null>(null);
-  const editDraft = signal("");
-  let skipNextBlurCommit = false;
 
   // GPUI-aligned column presentation state: type/comment header lines, freeze, hide, custom order
   const showType = signal(true);
@@ -154,132 +153,36 @@ export function DataGrid(props: DataGridProps) {
 
   const tableColumns = (): DataTableColumn[] => {
     const frozen = frozenCols();
-    return displayColumns().map(({ col }) => ({
-      key: col.name,
-      title: col.name,
-      width: estimateColumnWidth(col),
-      minWidth: 72,
-      maxWidth: 520,
-      align: isNumericType(col.dataType) ? "end" : "start",
-      fixed: frozen.has(col.name) ? ("left" as const) : undefined,
-      sortable: Boolean(props.onSortsChange),
-      resizable: true,
-    }));
-  };
-
-  const tableRows = (): Record<string, string>[] => {
-    const disp = displayColumns();
-    return props.rows.map((row) => {
-      const obj: Record<string, string> = {};
-      for (const { col, origIdx } of disp) {
-        obj[col.name] = buildCellText(row[origIdx]);
-      }
-      return obj;
+    return displayColumns().map(({ col, origIdx }) => {
+      const numeric = isNumericType(col.dataType);
+      return {
+        key: col.name,
+        title: col.name,
+        width: estimateColumnWidth(col),
+        minWidth: 72,
+        maxWidth: 520,
+        align: numeric ? "end" : "start",
+        fixed: frozen.has(col.name) ? ("left" as const) : undefined,
+        sortable: Boolean(props.onSortsChange),
+        resizable: true,
+        dataIndex: origIdx,
+        tabularNums: numeric,
+      };
     });
   };
 
-  const rowClasses = (): string[] => {
-    const visuals = props.stagedVisuals;
-    if (!visuals) return [];
-    return props.rows.map((_, r) => {
-      if (visuals.deletedRows.has(r)) return "bg-deleted/70 opacity-60";
-      if (visuals.insertedRows.has(r)) return "bg-inserted/70";
-      return "";
-    });
-  };
-
-  const cellClasses = (): DataTableCellClass[] => {
-    const out: DataTableCellClass[] = [];
-    const dirty = props.stagedVisuals?.dirtyCells;
-    const disp = displayColumns();
-    for (let r = 0; r < props.rows.length; r++) {
-      const row = props.rows[r];
-      for (let d = 0; d < disp.length; d++) {
-        const origIdx = disp[d].origIdx;
-        const isNull = row[origIdx]?.type === "null";
-        const isDirty = dirty?.has(`${r}:${origIdx}`) ?? false;
-        if (isNull && isDirty) {
-          out.push({ row: r, column: d, class: "bg-dirty/80 text-muted-foreground/70 italic" });
-        } else if (isDirty) {
-          out.push({ row: r, column: d, class: "bg-dirty/80 font-medium" });
-        } else if (isNull) {
-          out.push({ row: r, column: d, class: "text-muted-foreground/70 italic" });
-        }
-      }
-    }
-    return out;
-  };
-
-  const startEditing = (row: number, displayCol: number) => {
-    if (!props.editable) return;
-    const disp = displayColumns();
-    if (row < 0 || row >= props.rows.length || displayCol < 0 || displayCol >= disp.length) return;
-    skipNextBlurCommit = false;
-    const cell = props.rows[row]?.[disp[displayCol].origIdx];
-    editDraft.set(cell && cell.type !== "null" ? formatCellDisplay(cell) : "");
-    editingCell.set({ row, col: displayCol });
-  };
-
-  const cancelEditing = () => {
-    skipNextBlurCommit = true;
-    editingCell.set(null);
-  };
-
-  const commitEdit = (advance: "stay" | "right" | "left" | "down" | "up" = "stay") => {
-    const target = editingCell();
-    if (!target) return;
-    const disp = displayColumns();
-    const origIdx = origColIndex(target.col);
-    const existing = props.rows[target.row]?.[origIdx];
-    const origText = existing && existing.type !== "null" ? formatCellDisplay(existing) : "";
-    const draft = editDraft();
-    if (draft !== origText || (existing?.type === "null" && draft.length > 0)) {
-      props.onCellEdit?.(target.row, origIdx, parseInlineValue(draft, existing));
-    }
-    if (advance === "stay") {
-      skipNextBlurCommit = true;
-      editingCell.set(null);
-      return;
-    }
-    skipNextBlurCommit = true;
-    const rustAdvance =
-      advance === "right"
-        ? "nextColumn"
-        : advance === "left"
-          ? "prevColumn"
-          : advance === "down"
-            ? "nextRow"
-            : "prevRow";
-    const nextCoord = JSON.parse(
-      DataGridOps.nextEditCell(
-        target.row,
-        target.col,
-        rustAdvance,
-        props.rows.length,
-        disp.length,
-      ),
-    ) as [number, number] | null;
-    if (nextCoord) {
-      const [nextRow, nextCol] = nextCoord;
-      tableRef?.select({ row: nextRow, column: nextCol });
-      startEditing(nextRow, nextCol);
-    } else {
-      editingCell.set(null);
-    }
-  };
-
-  const setCellNull = (row: number, displayCol: number) => {
-    if (!props.editable) return;
-    skipNextBlurCommit = true;
-    props.onCellEdit?.(row, origColIndex(displayCol), { type: "null" });
-    if (editingCell()?.row === row && editingCell()?.col === displayCol) editingCell.set(null);
-  };
-
-  const selectedBounds = (): { rowIndices: number[]; colIndices: number[] } => {
+  const selectedBounds = (): { rowIndices: number[]; origColIndices: number[] } => {
     const sel = selection();
     const extraRows = multiRows();
     const disp = displayColumns();
-    const allDisplayCols = disp.map((_, i) => i);
+    const allOrigCols = disp.map((d) => d.origIdx);
+    const totalRows = props.rowCount;
+    const allRowIndices = () => {
+      const out: number[] = [];
+      for (let r = 0; r < totalRows; r++) out.push(r);
+      return out;
+    };
+
     if (sel?.range) {
       const rMin = Math.min(sel.range.start.row, sel.range.end.row);
       const rMax = Math.max(sel.range.start.row, sel.range.end.row);
@@ -288,65 +191,63 @@ export function DataGrid(props: DataGridProps) {
       const rows: number[] = [];
       const cols: number[] = [];
       for (let r = rMin; r <= rMax; r++) rows.push(r);
-      for (let c = cMin; c <= cMax; c++) cols.push(c);
-      return { rowIndices: rows, colIndices: cols };
+      for (let c = cMin; c <= cMax; c++) cols.push(disp[c]?.origIdx ?? c);
+      return { rowIndices: rows, origColIndices: cols };
     }
     if (extraRows.length > 0) {
-      return { rowIndices: [...extraRows].sort((a, b) => a - b), colIndices: allDisplayCols };
+      return { rowIndices: [...extraRows].sort((a, b) => a - b), origColIndices: allOrigCols };
     }
     if (sel?.row != null && sel.column != null) {
-      return { rowIndices: [sel.row], colIndices: [sel.column] };
+      return { rowIndices: [sel.row], origColIndices: [origColIndex(sel.column)] };
     }
-    if (sel?.row != null) return { rowIndices: [sel.row], colIndices: allDisplayCols };
-    if (sel?.column != null) return { rowIndices: props.rows.map((_, i) => i), colIndices: [sel.column] };
-    return { rowIndices: props.rows.map((_, i) => i), colIndices: allDisplayCols };
+    if (sel?.row != null) return { rowIndices: [sel.row], origColIndices: allOrigCols };
+    if (sel?.column != null) {
+      return { rowIndices: allRowIndices(), origColIndices: [origColIndex(sel.column)] };
+    }
+    return { rowIndices: allRowIndices(), origColIndices: allOrigCols };
   };
 
   const copySelection = (format: CopyFormat) => {
-    const { rowIndices, colIndices } = selectedBounds();
-    if (rowIndices.length === 0 || colIndices.length === 0) return;
-    const disp = displayColumns();
-    const cols = colIndices.map((c) => disp[c]?.col.name ?? `col_${c}`);
-    const matrix: Array<Array<string | null>> = rowIndices.map((r) =>
-      colIndices.map((c) => {
-        const origIdx = disp[c]?.origIdx ?? c;
-        const cell = props.rows[r]?.[origIdx];
-        return !cell || cell.type === "null" ? null : formatCellDisplay(cell);
-      }),
+    const dsId = props.datasetId;
+    if (dsId == null) return;
+    const { rowIndices, origColIndices } = selectedBounds();
+    if (rowIndices.length === 0 || origColIndices.length === 0) return;
+    const out = nativeApi.formatDatasetSelection(
+      dsId,
+      format,
+      rowIndices,
+      origColIndices,
+      props.dialect ?? "sqlite",
+      props.tableName ?? "table",
     );
-    const colsJson = JSON.stringify(cols);
-    const rowsJson = JSON.stringify(matrix);
-    const out =
-      format === "tsv"
-        ? DataGridOps.formatTsv(colsJson, rowsJson, rowIndices.length > 1 || colIndices.length > 1)
-        : format === "csv"
-          ? DataGridOps.formatCsv(colsJson, rowsJson, rowIndices.length > 1 || colIndices.length > 1)
-          : format === "json"
-            ? DataGridOps.formatJson(colsJson, rowsJson)
-            : DataGridOps.formatInsertSql(
-                props.dialect ?? "sqlite",
-                props.tableName ?? "table",
-                colsJson,
-                rowsJson,
-              );
     void Clipboard.writeText(out);
   };
 
+  const copySingleCell = (row: number, origCol: number) => {
+    const dsId = props.datasetId;
+    if (dsId == null) return;
+    const detail = nativeApi.getDatasetCellDetail(dsId, row, origCol);
+    void Clipboard.writeText(detail ? detail.text : "NULL");
+  };
+
   const pasteMatrixFromClipboard = async () => {
-    if (!props.editable || !props.onBatchPaste) return;
+    const dsId = props.datasetId;
+    if (!props.editable || dsId == null) return;
     const text = await Clipboard.readText();
     if (!text) return;
+    // Revalidate after awaiting clipboard in case the grid switched datasets or became read-only.
+    if (!props.editable || props.datasetId !== dsId) return;
     const sel = selection();
     const disp = displayColumns();
     const anchorRow = sel?.range?.start.row ?? sel?.row ?? 0;
     const anchorCol = sel?.range?.start.column ?? sel?.column ?? 0;
-    const patches = JSON.parse(
-      DataGridOps.parsePasteTsv(text, anchorRow, anchorCol, disp.length, true),
-    ) as Array<{ row: number; col: number; text: string | null }>;
-    const mapped = patches
-      .filter((p) => p.col >= 0 && p.col < disp.length)
-      .map((p) => ({ row: p.row, col: disp[p.col].origIdx, text: p.text }));
-    if (mapped.length > 0) props.onBatchPaste(mapped);
+    const displayToOrig = disp.map((d) => d.origIdx);
+    const stats = nativeApi.pasteDatasetTsv(dsId, text, anchorRow, anchorCol, displayToOrig, true);
+    props.onDatasetMutated?.({
+      rev: stats.rev,
+      rowCount: stats.rowCount,
+      pendingChanges: stats.pendingChanges,
+    });
   };
 
   const handleSortToggle = (columnKey: string, additive: boolean) => {
@@ -358,11 +259,6 @@ export function DataGrid(props: DataGridProps) {
     );
   };
 
-  const editingPos = () => {
-    const ed = editingCell();
-    return ed ? { row: ed.row, column: ed.col } : null;
-  };
-
   /**
    * Returns the row index when the current selection spans exactly one row
    * (single cell, single-row multi-cell range, or single row selection); null otherwise.
@@ -370,7 +266,7 @@ export function DataGrid(props: DataGridProps) {
   const singleSelectedRowIndex = (): number | null => {
     const sel = selection();
     const multi = multiRows();
-    const rowsLen = props.rows.length;
+    const rowsLen = props.rowCount;
     let idx: number | null = null;
     if (sel?.range) {
       if (sel.range.start.row !== sel.range.end.row) return null;
@@ -386,16 +282,10 @@ export function DataGrid(props: DataGridProps) {
   };
 
   const buildRowDetail = (rowIdx: number): RowDetailTarget | null => {
-    const values = props.rows[rowIdx];
-    if (!values || props.columns.length === 0) return null;
-    const dirtyCols = new Set<number>();
-    const dirtyCells = props.stagedVisuals?.dirtyCells;
-    if (dirtyCells) {
-      for (let c = 0; c < props.columns.length; c++) {
-        if (dirtyCells.has(`${rowIdx}:${c}`)) dirtyCols.add(c);
-      }
-    }
-    const deleted = props.stagedVisuals?.deletedRows.has(rowIdx) ?? false;
+    const dsId = props.datasetId;
+    if (dsId == null || props.columns.length === 0) return null;
+    const snap = nativeApi.getDatasetRowSnapshot(dsId, rowIdx);
+    if (!snap) return null;
     return {
       tabId: scopeId,
       tableName: props.tableName ?? t("grid.row_details"),
@@ -404,11 +294,18 @@ export function DataGrid(props: DataGridProps) {
       schema: props.schema ?? null,
       rowIndex: rowIdx,
       columns: props.columns,
-      values,
-      originalValues: props.originalRows?.[rowIdx],
-      dirtyColumns: dirtyCols,
-      editable: Boolean(props.editable && props.onCellEdit) && !deleted,
-      onEditCell: (colIdx, val) => props.onCellEdit?.(rowIdx, colIdx, val),
+      values: snap.values,
+      originalValues: snap.originalValues ?? undefined,
+      dirtyColumns: new Set<number>(snap.dirtyColumns),
+      editable: Boolean(props.editable) && !snap.deleted,
+      onEditCell: (colIdx, val) => {
+        const stats = nativeApi.setDatasetCell(dsId, rowIdx, colIdx, val);
+        props.onDatasetMutated?.({
+          rev: stats.rev,
+          rowCount: stats.rowCount,
+          pendingChanges: stats.pendingChanges,
+        });
+      },
     };
   };
 
@@ -428,6 +325,8 @@ export function DataGrid(props: DataGridProps) {
 
   // Keep the Inspector Row Details tab live-synced while this grid owns it.
   effect(() => {
+    void props.datasetId;
+    void props.datasetRev;
     if (!rowDetailLinked()) return;
     if (!isRowDetailOwner(scopeId)) {
       rowDetailLinked.set(false);
@@ -451,7 +350,7 @@ export function DataGrid(props: DataGridProps) {
   return (
     <View class={`flex-1 bg-background ${props.class ?? ""}`}>
       <GridToolbar
-        rowCount={props.rows.length}
+        rowCount={props.rowCount}
         columnCount={displayColumns().length}
         columns={displayColumns().map((d) => d.col)}
         selection={selection()}
@@ -460,9 +359,9 @@ export function DataGrid(props: DataGridProps) {
         editingCell={editingCell()}
         editable={Boolean(props.editable)}
         canInspect={Boolean(props.onInspectCell)}
-        canPaste={Boolean(props.onBatchPaste)}
-        onSetNull={setCellNull}
-        onCancelEdit={cancelEditing}
+        canPaste={Boolean(props.editable && props.datasetId != null)}
+        onSetNull={(r, c) => tableRef?.setCellNull(r, c)}
+        onCancelEdit={() => tableRef?.cancelEdit()}
         onInspect={(r, c) => props.onInspectCell?.(r, origColIndex(c))}
         onOpenRowDetails={openRowDetailsForRow}
         onPaste={() => void pasteMatrixFromClipboard()}
@@ -475,7 +374,9 @@ export function DataGrid(props: DataGridProps) {
         }}
         class="flex-1"
         columns={tableColumns()}
-        data={tableRows()}
+        datasetId={props.datasetId}
+        datasetRev={props.datasetRev ?? 0}
+        editable={Boolean(props.editable && props.datasetId != null)}
         rowHeight={26}
         headerHeight={38}
         fontSize={fontSize()}
@@ -491,42 +392,6 @@ export function DataGrid(props: DataGridProps) {
         loading={props.loading}
         loadingView={<LoadingOverlay label={t("app.loading")} />}
         sort={primarySort()}
-        rowClasses={rowClasses()}
-        cellClasses={cellClasses()}
-        editingCell={editingPos()}
-        renderEditor={(cell) => (
-          <View
-            testID="inline-cell-editor"
-            class="flex-1 flex-row items-center border-[1.5px] border-primary bg-card px-2 shadow-sm"
-            style={{ borderRadius: 4, borderCurve: "continuous" }}
-          >
-            <BaseInput
-              value={editDraft()}
-              autoFocus
-              selectTextOnFocus
-              submitBehavior="submit"
-              accessibilityLabel={`Edit ${cell.key} row ${cell.row + 1}`}
-              onChange={({ value }) => editDraft.set(value)}
-              onSubmit={() => commitEdit("stay")}
-              onBlur={() => {
-                if (skipNextBlurCommit) {
-                  skipNextBlurCommit = false;
-                  return;
-                }
-                commitEdit("stay");
-              }}
-              onKeyPress={({ key }) => {
-                if (key === "Escape") {
-                  cancelEditing();
-                } else if (key === "Tab") {
-                  commitEdit("right");
-                }
-              }}
-              class="h-full flex-1 bg-transparent font-mono text-foreground"
-              style={{ fontSize: fontSize() }}
-            />
-          </View>
-        )}
         classes={{
           root: "flex-1 bg-background",
           header: "border-b border-border/80 bg-surface-subtle/90",
@@ -537,9 +402,15 @@ export function DataGrid(props: DataGridProps) {
           rowOdd: "bg-surface-subtle/40",
           rowHover: "bg-accent/35",
           rowSelected: "bg-primary/14",
+          rowDeleted: "bg-deleted/70 opacity-60",
+          rowInserted: "bg-inserted/70",
           cell: "border-r border-hairline/50 px-2 font-mono text-foreground",
+          cellNull: "italic text-muted-foreground/70",
+          cellDirty: "bg-dirty/80 font-medium",
           cellSelected: "bg-primary/16",
           cellColumnSelected: "bg-primary/14",
+          cellEditor: "border-[1.5px] border-primary bg-card px-2 shadow-sm rounded-[4px]",
+          cellEditorInput: "bg-transparent font-mono text-foreground",
           rowHeader: "border-r border-hairline bg-surface-subtle/60 font-mono text-[11px] text-muted-foreground",
           rowHeaderHighlighted: "bg-primary/15 text-foreground",
           rowHeaderCorner: "border-r border-b border-hairline bg-surface-subtle/90",
@@ -605,36 +476,19 @@ export function DataGrid(props: DataGridProps) {
             </View>
           );
         }}
-        renderCell={(cell) => {
-          const entry = () => displayColumns()[cell.column];
-          const rawCell = () => {
-            const origIdx = entry()?.origIdx ?? cell.column;
-            return props.rows[cell.row]?.[origIdx];
-          };
-          const isNull = () => rawCell()?.type === "null";
-          const numeric = isNumericType(entry()?.col.dataType ?? "");
-          return (
-            <View class={`flex-1 justify-center overflow-hidden ${numeric ? "items-end" : "items-start"}`}>
-              <Text
-                class={`truncate font-mono ${
-                  isNull() ? "italic text-muted-foreground/70" : "text-foreground"
-                }`}
-                style={{ fontSize: fontSize(), fontVariant: numeric ? ["tabular-nums"] : undefined }}
-              >
-                {isNull() ? "NULL" : cell.text}
-              </Text>
-            </View>
-          );
+        onEditingChange={({ cell }) => {
+          editingCell.set(cell ? { row: cell.row, col: cell.column } : null);
+        }}
+        onCellEditCommit={({ edit }) => {
+          props.onDatasetMutated?.({
+            rev: edit.rev,
+            rowCount: edit.rowCount,
+            pendingChanges: edit.pendingChanges,
+          });
         }}
         onSelectionChange={({ selection: sel }) => {
-          const curEdit = editingCell();
-          if (curEdit && (sel?.row !== curEdit.row || sel?.column !== curEdit.col)) {
-            commitEdit("stay");
-          }
           selection.set(sel);
           if (!sel || sel.row == null) {
-            // Column selection or cleared selection must drop stale row multi-selection
-            // so copy/toolbar actions target the selected column rather than an old row.
             multiRows.set([]);
           } else if (sel.range) {
             const rMin = Math.min(sel.range.start.row, sel.range.end.row);
@@ -693,19 +547,13 @@ export function DataGrid(props: DataGridProps) {
           handleSortToggle(sort.key, false);
         }}
         onDoublePress={({ target }) => {
-          if (target.row != null && target.column != null) {
-            if (props.editable) {
-              startEditing(target.row, target.column);
-            } else {
-              props.onInspectCell?.(target.row, origColIndex(target.column));
-            }
+          if (!props.editable && target.row != null && target.column != null) {
+            props.onInspectCell?.(target.row, origColIndex(target.column));
           }
         }}
         onRowActivate={({ row }) => {
-          const col = selection()?.column ?? 0;
-          if (props.editable) {
-            startEditing(row, col);
-          } else {
+          if (!props.editable) {
+            const col = selection()?.column ?? 0;
             props.onInspectCell?.(row, origColIndex(col));
           }
         }}
@@ -774,16 +622,17 @@ export function DataGrid(props: DataGridProps) {
           const origCol = ev.column != null ? origColIndex(ev.column) : null;
           showGridContextMenu({
             ev: { ...ev, column: origCol },
-            rows: props.rows,
+            rowCount: props.rowCount,
             editable: Boolean(props.editable),
             multiRows: multiRows(),
-            hasBatchPaste: Boolean(props.onBatchPaste),
+            hasBatchPaste: Boolean(props.editable && props.datasetId != null),
             onStartEdit: (r) => {
-              if (ev.column != null) startEditing(r, ev.column);
+              if (ev.column != null) tableRef?.startEdit(r, ev.column);
             },
             onSetNull: (r) => {
-              if (ev.column != null) setCellNull(r, ev.column);
+              if (ev.column != null) tableRef?.setCellNull(r, ev.column);
             },
+            onCopyCell: (r, c) => copySingleCell(r, c),
             onInspectCell: props.onInspectCell
               ? (r, c) => props.onInspectCell?.(r, c)
               : undefined,

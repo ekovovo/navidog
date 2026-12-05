@@ -1,1 +1,6 @@
-export { DataGrid, type CopyFormat, type DataGridProps, type StagedRowVisuals } from "./data-grid/DataGrid";
+export {
+  DataGrid,
+  type CopyFormat,
+  type DataGridProps,
+  type DatasetMutationSummary,
+} from "./data-grid/DataGrid";

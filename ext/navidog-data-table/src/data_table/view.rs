@@ -41,6 +41,7 @@ use super::{
     selection::Selection,
 };
 use crate::compat::{merge_styles, state_part_style};
+use crate::editing::CommitAdvance;
 use nsh_base::HandleEdge;
 
 /// The thickness of the desktops' horizontal scroll bar's band.
@@ -59,6 +60,8 @@ const ROW_PARTS: &[DataTablePart] = &[
     DataTablePart::RowHover,
     DataTablePart::RowSelected,
     DataTablePart::RowActive,
+    DataTablePart::RowDeleted,
+    DataTablePart::RowInserted,
 ];
 /// The parts a row number's `list` can give.
 const ROW_HEADER_PARTS: &[DataTablePart] = &[
@@ -71,6 +74,8 @@ const CELL_PARTS: &[DataTablePart] = &[
     DataTablePart::CellColumnSelected,
     DataTablePart::CellSelected,
     DataTablePart::CellActive,
+    DataTablePart::CellDirty,
+    DataTablePart::CellNull,
 ];
 /// The parts a title's `list` can give.
 const TITLE_PARTS: &[DataTablePart] = &[
@@ -1236,6 +1241,10 @@ fn row_parts(
         let r = row.get();
         r.is_some() && row_marks.get().1 == r
     });
+    let ds_flags = {
+        let dt = dt.clone();
+        computed(move || row.get().map_or((false, false), |r| dt.row_dataset_flags(r)))
+    };
     let list = move || {
         let mut list = vec![DataTablePart::Row];
         if props.stripe.get() && row.get().is_some_and(|r| r % 2 == 1) {
@@ -1249,6 +1258,12 @@ fn row_parts(
         }
         if active.get() {
             list.push(DataTablePart::RowActive);
+        }
+        let (deleted, inserted) = ds_flags.get();
+        if deleted {
+            list.push(DataTablePart::RowDeleted);
+        } else if inserted {
+            list.push(DataTablePart::RowInserted);
         }
         list
     };
@@ -1446,6 +1461,15 @@ fn cell(
                 .unwrap_or(DataTableAlign::Start)
         })
     };
+    let tabular_nums = {
+        let dt = dt.clone();
+        computed(move || {
+            dt.layout_rev.get();
+            def.get()
+                .and_then(|def| dt.st.borrow().defs.get(def).map(|c| c.tabular_nums))
+                .unwrap_or(false)
+        })
+    };
     let flags = {
         let cell_marks = dt.cell_marks;
         computed(move || {
@@ -1460,6 +1484,13 @@ fn cell(
             }
         })
     };
+    let ds_flags = {
+        let dt = dt.clone();
+        computed(move || match (row.get(), def.get()) {
+            (Some(r), Some(d)) => dt.cell_dataset_flags(r, d),
+            _ => (false, false),
+        })
+    };
     let list = move || {
         let mut list = vec![DataTablePart::Cell];
         let f = flags.get();
@@ -1471,6 +1502,13 @@ fn cell(
         }
         if f.active {
             list.push(DataTablePart::CellActive);
+        }
+        let (is_null, is_dirty) = ds_flags.get();
+        if is_dirty {
+            list.push(DataTablePart::CellDirty);
+        }
+        if is_null {
+            list.push(DataTablePart::CellNull);
         }
         list
     };
@@ -1607,7 +1645,8 @@ fn cell(
         .style_when(
             move || align.get() == DataTableAlign::End,
             |s| s.text_right(),
-        );
+        )
+        .style_when(move || tabular_nums.get(), |s| s.tabular_nums());
         el.child(label).into_element()
     }
 }
@@ -2374,19 +2413,25 @@ fn column_x(columns: &Columns, g: &Geo, display: usize) -> f32 {
 
 fn cell_editor_overlay(dt: Dt) -> impl IntoElement {
     let props = dt.props;
+    let active_dt = dt.clone();
     let active = move || {
-        props.editing_cell.get().is_some() && props.render_editor.with(Option::is_some)
+        active_dt.native_editing.get().is_some()
+            || (props.editing_cell.get().is_some() && props.render_editor.with(Option::is_some))
     };
     when(active, move || {
         let pos_dt = dt.clone();
         let rect = computed(move || {
-            let pos = props.editing_cell.get()?;
+            let pos = pos_dt
+                .native_editing
+                .get()
+                .or_else(|| props.editing_cell.get())?;
             pos_dt.layout_rev.get();
             let g = pos_dt.geo();
             let st = pos_dt.st.borrow();
-            let display = st.columns.display_of(pos.column as usize)?;
+            let def = pos.column as usize;
+            let display = st.columns.display_of(def)?;
             let x = column_x(&st.columns, &g, display);
-            let w = st.columns.width(display) as f32;
+            let w = st.columns.width(def);
             let y = (f64::from(pos.row) * f64::from(g.row_height) - g.cy) as f32;
             let h = g.row_height;
             Some((x, y, w, h))
@@ -2401,6 +2446,54 @@ fn cell_editor_overlay(dt: Dt) -> impl IntoElement {
             .w(move || Length::from(px(rect.get().map_or(0.0, |r| r.2))))
             .h(move || Length::from(px(rect.get().map_or(0.0, |r| r.3))))
             .child(dynamic(move || {
+                if let Some(pos) = render_dt.native_editing.get() {
+                    let key = {
+                        let st = render_dt.st.borrow();
+                        st.defs
+                            .get(pos.column as usize)
+                            .map(|c| c.key.clone())
+                            .unwrap_or_default()
+                    };
+                    let draft_dt = render_dt.clone();
+                    let change_dt = render_dt.clone();
+                    let submit_dt = render_dt.clone();
+                    let blur_dt = render_dt.clone();
+                    let key_dt = render_dt.clone();
+                    let field = part(
+                        nsh_base::input()
+                            .value(move || draft_dt.edit_draft.get())
+                            .auto_focus(true)
+                            .select_text_on_focus(true)
+                            .submit_behavior(SubmitBehavior::Submit)
+                            .label(format!("Edit {key} row {}", pos.row + 1))
+                            .h_full()
+                            .flex_1()
+                            .text_size(move || Length::from(props.font_size.get()))
+                            .on_change(move |val: &str| change_dt.edit_draft.set(val.to_owned()))
+                            .on_submit(move |_: &str| submit_dt.commit_edit(CommitAdvance::None))
+                            .on_blur(move || blur_dt.handle_editor_blur(pos))
+                            .on_key_press(move |k: &str| match k {
+                                "Escape" => key_dt.cancel_edit(),
+                                "Tab" => key_dt.commit_edit(CommitAdvance::NextColumn),
+                                _ => {}
+                            }),
+                        props,
+                        DataTablePart::CellEditorInput,
+                    );
+                    return Some(
+                        part(
+                            view()
+                                .test_id("inline-cell-editor")
+                                .flex_1()
+                                .flex_row()
+                                .items_center(),
+                            props,
+                            DataTablePart::CellEditor,
+                        )
+                        .child(field)
+                        .into_element(),
+                    );
+                }
                 let pos = props.editing_cell.get()?;
                 let render = props.render_editor.get()?;
                 let row = pos.row as usize;
@@ -2419,7 +2512,8 @@ fn cell_editor_overlay(dt: Dt) -> impl IntoElement {
                 Some(
                     render
                         .render(format!("cell-editor:{}:{}", pos.row, pos.column), cell)
-                        .flex_1(),
+                        .flex_1()
+                        .into_element(),
                 )
             }))
     })

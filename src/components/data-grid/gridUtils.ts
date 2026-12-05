@@ -1,4 +1,4 @@
-import { formatCellDisplay, type CellValue, type ResultColumn, type SortSpec } from "../../lib/native";
+import type { CellValue, ResultColumn, SortSpec } from "../../lib/native";
 import type { IconName } from "../Icon";
 
 export interface ColumnTypeVisual {
@@ -49,15 +49,6 @@ export function classifyColumnType(dataType: string): ColumnTypeVisual {
     return { kind: "text", icon: "type", textClass: "text-emerald-500" };
   }
   return { kind: "other", icon: "square", textClass: "text-muted-foreground" };
-}
-
-export interface StagedRowVisuals {
-  /** Data row indices marked for deletion. */
-  deletedRows: Set<number>;
-  /** Data row indices newly inserted locally. */
-  insertedRows: Set<number>;
-  /** Set of `"row:col"` keys with locally modified values. */
-  dirtyCells: Set<string>;
 }
 
 export type CopyFormat = "tsv" | "csv" | "json" | "insert";
@@ -116,9 +107,4 @@ export function toRustSortJson(sorts: SortSpec[]): string {
       direction: s.direction === "desc" ? "descending" : "ascending",
     })),
   );
-}
-
-export function buildCellText(cell: CellValue | undefined): string {
-  if (!cell || cell.type === "null") return "NULL";
-  return formatCellDisplay(cell);
 }

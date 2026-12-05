@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use navidog_core::Dialect;
@@ -22,28 +23,33 @@ impl CellValue {
         matches!(self, CellValue::Null)
     }
 
-    pub fn display_text(&self) -> String {
+    /// Borrows display text without allocation for Null, Bool, Text, and Json cells.
+    pub fn display_cow(&self) -> Cow<'_, str> {
         match self {
-            CellValue::Null => "NULL".to_owned(),
-            CellValue::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
-            CellValue::Int(v) => v.to_string(),
-            CellValue::Uint(v) => v.to_string(),
-            CellValue::Float(v) => v.to_string(),
-            CellValue::Text(s) | CellValue::Json(s) => s.clone(),
+            CellValue::Null => Cow::Borrowed("NULL"),
+            CellValue::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
+            CellValue::Int(v) => Cow::Owned(v.to_string()),
+            CellValue::Uint(v) => Cow::Owned(v.to_string()),
+            CellValue::Float(v) => Cow::Owned(v.to_string()),
+            CellValue::Text(s) | CellValue::Json(s) => Cow::Borrowed(s.as_str()),
             CellValue::Bytes(bytes) => {
                 let preview: String = bytes
                     .iter()
-                    .take(32)
+                    .take(24)
                     .map(|b| format!("{b:02X}"))
                     .collect::<Vec<_>>()
                     .join(" ");
-                if bytes.len() > 32 {
-                    format!("0x{preview}… ({} bytes)", bytes.len())
+                if bytes.len() > 24 {
+                    Cow::Owned(format!("0x{preview}… ({} B)", bytes.len()))
                 } else {
-                    format!("0x{preview}")
+                    Cow::Owned(format!("0x{preview}"))
                 }
             }
         }
+    }
+
+    pub fn display_text(&self) -> String {
+        self.display_cow().into_owned()
     }
 }
 

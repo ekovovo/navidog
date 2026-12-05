@@ -17,10 +17,10 @@ All copied upstream files live untouched in `src/data_table/` and `src/window.rs
 ## Local Deltas in Copied Upstream Files
 
 - `src/data_table/columns.rs`: replaced `crate::sort::sort_by_key` with standard `slice::sort_by_key`.
-- `src/data_table/controller.rs`: switched `crate::terminal` -> `nsh_base::terminal`.
-- `src/data_table/parts.rs`: switched `crate::text_view::PartStyle` -> `nsh_base::text_view::PartStyle`.
-- `src/data_table/view.rs`: switched `crate::` references to `nsh_base::` and added double-click on column resize handles (`handle(...)`) to invoke `dt.fit_column(&key)` automatically.
-- `src/data_table/mod.rs`: renamed exported component to `NavidogDataTable` (avoiding name collision with `nsh/base`'s `DataTable`) and exposed multi-column `sorts: Vec<DataTableSort>` prop support.
+- `src/data_table/controller.rs`: switched `crate::terminal` -> `nsh_base::terminal`; bound in-process `navidog_db::GridDataset` (`dataset_id`/`dataset_rev`) with O(1) cell text and staged visual flags, O(1) `FxHashMap` `cell_classes` index, and native Rust inline cell editing (`start_edit`/`commit_edit`/`cancel_edit`/`set_cell_null`).
+- `src/data_table/parts.rs`: switched `crate::text_view::PartStyle` -> `nsh_base::text_view::PartStyle` and added `row_deleted`, `row_inserted`, `cell_null`, `cell_dirty`, `cell_editor`, and `cell_editor_input` styling parts.
+- `src/data_table/view.rs`: switched `crate::` references to `nsh_base::`, added double-click on column resize handles (`handle(...)`) to invoke `dt.fit_column(&key)`, added pure-Rust dataset row/cell state styling + `tabular_nums`, and rendered the native Rust `input()` inline cell editor in `cell_editor_overlay` above `hit_layer`.
+- `src/data_table/mod.rs`: renamed exported component to `NavidogDataTable` (avoiding name collision with `nsh/base`'s `DataTable`), added `data_index`/`tabular_nums` column fields, `dataset_id`/`dataset_rev`/`editable` props, `CellEditCommit`/`EditingChange` events, and `start_edit`/`cancel_edit`/`set_cell_null` ref methods.
 
 ## Upgrading from Future `longbridge/nsh` Releases
 

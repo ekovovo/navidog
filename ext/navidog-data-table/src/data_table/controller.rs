@@ -6,24 +6,29 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
+    sync::{Arc, RwLock},
     time::Duration,
 };
 
+use navidog_db::{CellValue, GridDataset, get_dataset};
 use nsh_core::{
     PressEvent,
     element::{ElementRef, Os},
     keymap::{Modifiers, When},
     prelude::*,
 };
+use rustc_hash::FxHashMap;
 
 use super::{
-    DataTableCellPosition, DataTableCellRange, DataTableColumn, DataTableColumnPress,
-    DataTableContextMenu, DataTableDump, DataTableEvent, DataTablePress, DataTableProps,
-    DataTableRange, DataTableSelection, DataTableSort, DataTableSortDirection, DataTableTarget,
+    DataTableCellEdit, DataTableCellPosition, DataTableCellRange, DataTableColumn,
+    DataTableColumnPress, DataTableContextMenu, DataTableDump, DataTableEvent, DataTablePress,
+    DataTableProps, DataTableRange, DataTableSelection, DataTableSort, DataTableSortDirection,
+    DataTableTarget,
     axis::{Anchor, Axis},
     columns::{Columns, Spec},
     selection::{self, Move, Nav, Selectable, Selection},
 };
+use crate::editing::{CommitAdvance, next_editable_cell};
 use crate::window::RowWindow;
 
 /// A column's width unless it says another.
@@ -165,6 +170,21 @@ pub(crate) struct Dt {
     /// The cell `renderCell` draws that the hit layer last passed the
     /// pointer on to ([`Dt::hover_at`]).
     hovered_cell: Rc<Cell<Option<(u64, ElementRef)>>>,
+    /// Cached handle to the bound in-process Rust `GridDataset`.
+    dataset: Rc<RefCell<Option<(u64, Arc<RwLock<GridDataset>>)>>>,
+    /// Bumped only when the bound dataset changes or mutates (independent from selection/hover).
+    pub(crate) dataset_ver: Signal<u64>,
+    /// O(1) lookup index for fallback `cellClasses` prop.
+    cell_class_map: Rc<RefCell<FxHashMap<(u32, u32), SharedString>>>,
+    cell_class_rev: Signal<u64>,
+    /// Active cell under native Rust inline editing.
+    pub(crate) native_editing: Signal<Option<DataTableCellPosition>>,
+    /// Dataset ID and source column ordinal captured when native editing started.
+    editing_origin: Rc<Cell<Option<(Option<u64>, usize)>>>,
+    /// Live draft text inside the native Rust inline editor.
+    pub(crate) edit_draft: Signal<String>,
+    /// Guards against double-committing on blur after Enter/Tab/Escape.
+    skip_blur_commit: Rc<Cell<bool>>,
 }
 
 /// A cell `renderCell` draws: its view, and the row and column it shows
@@ -296,7 +316,17 @@ impl Dt {
             handle_tap: Rc::default(),
             custom_cells: Rc::default(),
             hovered_cell: Rc::default(),
+            dataset: Rc::default(),
+            dataset_ver: signal(0),
+            cell_class_map: Rc::default(),
+            cell_class_rev: signal(0),
+            native_editing: signal(None),
+            editing_origin: Rc::new(Cell::new(None)),
+            edit_draft: signal(String::new()),
+            skip_blur_commit: Rc::new(Cell::new(false)),
         };
+        dt.sync_dataset();
+        dt.sync_cell_classes();
         dt.sync_columns();
         dt.sync_room();
         dt.sync_auto_fit();
@@ -304,6 +334,71 @@ impl Dt {
         dt.report();
         dt.bind_keys();
         dt
+    }
+
+    /// Synchronizes the cached `Arc<RwLock<GridDataset>>` handle and dataset revision.
+    fn sync_dataset(&self) {
+        let dt = self.clone();
+        effect(move || {
+            let next_id = dt.props.dataset_id.get();
+            let _ext_rev = dt.props.dataset_rev.get();
+            untracked(|| {
+                let id_changed = dt.dataset.borrow().as_ref().map(|(id, _)| *id) != next_id;
+                if id_changed {
+                    let handle = next_id.and_then(|id| get_dataset(id).map(|arc| (id, arc)));
+                    *dt.dataset.borrow_mut() = handle;
+                    if dt.native_editing.get_untracked().is_some() {
+                        dt.skip_blur_commit.set(true);
+                        dt.editing_origin.set(None);
+                        dt.native_editing.set(None);
+                        dt.cx.emit(DataTableEvent::EditingChange(None));
+                    }
+                } else if let Some(id) = next_id
+                    && dt.dataset.borrow().is_none()
+                    && let Some(arc) = get_dataset(id)
+                {
+                    *dt.dataset.borrow_mut() = Some((id, arc));
+                }
+                dt.dataset_ver.update(|v| *v += 1);
+            });
+        });
+        let dt = self.clone();
+        effect(move || {
+            if !dt.props.editable.get() && dt.native_editing.get_untracked().is_some() {
+                untracked(|| dt.cancel_edit());
+            }
+        });
+    }
+
+    /// Indexes fallback `cellClasses` into a hash map so cell styling stays O(1).
+    fn sync_cell_classes(&self) {
+        let dt = self.clone();
+        effect(move || {
+            dt.props.cell_classes.with(|list| {
+                let mut map = dt.cell_class_map.borrow_mut();
+                map.clear();
+                for item in list {
+                    if !item.class.is_empty() {
+                        map.entry((item.row, item.column))
+                            .or_insert_with(|| item.class.clone());
+                    }
+                }
+            });
+            untracked(|| dt.cell_class_rev.update(|v| *v += 1));
+        });
+    }
+
+    pub(crate) fn dataset_handle(&self) -> Option<Arc<RwLock<GridDataset>>> {
+        self.dataset.borrow().as_ref().map(|(_, ds)| Arc::clone(ds))
+    }
+
+    pub(crate) fn data_col_index(&self, def: usize) -> usize {
+        self.st
+            .borrow()
+            .defs
+            .get(def)
+            .and_then(|c| c.data_index)
+            .map_or(def, |i| i as usize)
     }
 
     // Revisions.
@@ -399,6 +494,28 @@ impl Dt {
                     };
                     st.defs = defs;
                 }
+                // Keep an open native edit bound to its original column or cancel if removed.
+                if let Some(pos) = dt.native_editing.get_untracked() {
+                    let remapped = dt.editing_origin.get().and_then(|(origin_ds, orig_col)| {
+                        if origin_ds != dt.props.dataset_id.get_untracked() {
+                            return None;
+                        }
+                        let st = dt.st.borrow();
+                        st.defs.iter().enumerate().find_map(|(idx, col)| {
+                            let col_orig = col.data_index.map_or(idx, |i| i as usize);
+                            (col_orig == orig_col).then_some(idx)
+                        })
+                    });
+                    match remapped {
+                        Some(new_def) if new_def != pos.column as usize => {
+                            let next_pos = DataTableCellPosition::new(pos.row, new_def as u32);
+                            dt.native_editing.set(Some(next_pos));
+                            dt.cx.emit(DataTableEvent::EditingChange(Some(next_pos)));
+                        }
+                        Some(_) => {}
+                        None => dt.cancel_edit(),
+                    }
+                }
                 dt.bump_layout();
                 dt.bump_data();
                 dt.auto_fit();
@@ -430,6 +547,7 @@ impl Dt {
         let dt = self.clone();
         effect(move || {
             dt.props.data.with(|_| ());
+            dt.dataset_ver.get();
             dt.props.data_start.get();
             dt.row_count();
             untracked(|| dt.auto_fit());
@@ -443,7 +561,9 @@ impl Dt {
     /// measure the titles alone. The fit is their base width, which they
     /// still grow from, and is not reported as a resize.
     fn auto_fit(&self) {
-        if self.row_count() == 0 || self.props.data.with_untracked(|d| d.is_empty()) {
+        let has_data = self.dataset_handle().is_some()
+            || !self.props.data.with_untracked(|d| d.is_empty());
+        if self.row_count() == 0 || !has_data {
             return;
         }
         let pending: Vec<usize> = {
@@ -544,15 +664,36 @@ impl Dt {
 
     /// How many rows there are (tracked).
     pub(crate) fn row_count(&self) -> usize {
-        match self.props.row_count.get() {
-            Some(n) => n as usize,
-            None => self.props.data_start.get() as usize + self.props.data.with(|d| d.len()),
+        if let Some(n) = self.props.row_count.get() {
+            return n as usize;
         }
+        if self.props.dataset_id.get().is_some() {
+            self.dataset_ver.get();
+            if let Some(ds) = self.dataset_handle() {
+                return ds.read().map(|g| g.row_count()).unwrap_or(0);
+            }
+            return 0;
+        }
+        self.props.data_start.get() as usize + self.props.data.with(|d| d.len())
     }
 
     /// The text of the cell of `row` in column `def`: empty outside the
     /// rows given (tracked).
     pub(crate) fn cell_text(&self, row: usize, def: usize) -> SharedString {
+        if self.props.dataset_id.get().is_some() {
+            self.dataset_ver.get();
+            let Some(ds) = self.dataset_handle() else {
+                return SharedString::default();
+            };
+            let orig_col = self.data_col_index(def);
+            return ds
+                .read()
+                .map(|g| {
+                    let (txt, _, _) = g.cell_display(row, orig_col);
+                    SharedString::from(txt.into_owned())
+                })
+                .unwrap_or_default();
+        }
         let start = self.props.data_start.get() as usize;
         let Some(at) = row.checked_sub(start) else {
             return SharedString::default();
@@ -569,6 +710,38 @@ impl Dt {
         })
     }
 
+    /// Returns `(is_null, is_dirty)` in O(1) for a bound `GridDataset` cell (tracked).
+    pub(crate) fn cell_dataset_flags(&self, row: usize, def: usize) -> (bool, bool) {
+        if self.props.dataset_id.get().is_none() {
+            return (false, false);
+        }
+        self.dataset_ver.get();
+        let Some(ds) = self.dataset_handle() else {
+            return (false, false);
+        };
+        let orig_col = self.data_col_index(def);
+        ds.read()
+            .map(|g| {
+                let (_, is_null, is_dirty) = g.cell_display(row, orig_col);
+                (is_null, is_dirty)
+            })
+            .unwrap_or((false, false))
+    }
+
+    /// Returns `(is_deleted, is_inserted)` in O(1) for a bound `GridDataset` row (tracked).
+    pub(crate) fn row_dataset_flags(&self, row: usize) -> (bool, bool) {
+        if self.props.dataset_id.get().is_none() {
+            return (false, false);
+        }
+        self.dataset_ver.get();
+        let Some(ds) = self.dataset_handle() else {
+            return (false, false);
+        };
+        ds.read()
+            .map(|g| (g.is_row_deleted(row), g.is_row_inserted(row)))
+            .unwrap_or((false, false))
+    }
+
     /// Row `row`'s own class (`rowClasses`, tracked).
     pub(crate) fn row_class(&self, row: usize) -> Option<SharedString> {
         let at = row.checked_sub(self.props.data_start.get() as usize)?;
@@ -578,18 +751,12 @@ impl Dt {
     }
 
     /// The class `cellClasses` gives the cell of data row `row` in column
-    /// `def` (tracked). The list is the app's, and only cells on screen ask.
+    /// `def` (tracked), resolved in O(1) via `cell_class_map`.
     pub(crate) fn cell_class(&self, row: usize, def: usize) -> Option<SharedString> {
         let row = u32::try_from(row).ok()?;
         let def = u32::try_from(def).ok()?;
-        self.props.cell_classes.with(|list| {
-            if list.is_empty() {
-                return None;
-            }
-            list.iter()
-                .find(|c| c.row == row && c.column == def && !c.class.is_empty())
-                .map(|c| c.class.clone())
-        })
+        self.cell_class_rev.get();
+        self.cell_class_map.borrow().get(&(row, def)).cloned()
     }
 
     /// Whether the cell holds a rise or a fall (tracked).
@@ -604,6 +771,14 @@ impl Dt {
     }
 
     fn write_cell(&self, row: usize, def: usize, out: &mut String) {
+        if let Some(ds) = self.dataset_handle() {
+            let orig_col = self.data_col_index(def);
+            if let Ok(g) = ds.read() {
+                let (txt, _, _) = g.cell_display(row, orig_col);
+                out.push_str(&txt);
+            }
+            return;
+        }
         let start = self.props.data_start.get_untracked() as usize;
         let Some(at) = row.checked_sub(start) else {
             return;
@@ -942,17 +1117,235 @@ impl Dt {
         }
     }
 
-    /// The row Enter / Return activates: the selection's row, when it has
-    /// one (`onRowActivate`). A selected column has no row, so the key does
-    /// nothing.
-    fn activate_row(&self) {
-        let row = self.st.borrow().selection.row();
-        if let Some(row) = row {
-            self.cx.emit(DataTableEvent::RowActivate(row as u32));
+    // Native Rust inline cell editing.
+
+    pub(crate) fn use_native_editor(&self) -> bool {
+        self.props.editable.get_untracked()
+            && self.props.render_editor.with_untracked(Option::is_none)
+    }
+
+    /// Starts native Rust inline cell editing on `(row, def)` without crossing into JS.
+    pub(crate) fn start_edit(&self, row: usize, def: usize) {
+        if !self.props.editable.get_untracked() {
+            return;
+        }
+        let rows = untracked(|| self.row_count());
+        let cols = self.st.borrow().defs.len();
+        if row >= rows || def >= cols {
+            return;
+        }
+        let orig_col = self.data_col_index(def);
+        let initial = if let Some(ds) = self.dataset_handle() {
+            let Ok(guard) = ds.read() else {
+                return;
+            };
+            // Refuse text inline editing on binary (`Bytes`) cells so truncated previews
+            // can never overwrite raw binary data.
+            if guard.is_cell_binary(row, orig_col) {
+                return;
+            }
+            guard.cell_edit_text(row, orig_col)
+        } else {
+            let mut buf = String::new();
+            self.write_cell(row, def, &mut buf);
+            buf
+        };
+        let pos = DataTableCellPosition::new(row as u32, def as u32);
+        self.skip_blur_commit.set(false);
+        self.editing_origin
+            .set(Some((self.props.dataset_id.get_untracked(), orig_col)));
+        self.edit_draft.set(initial);
+        self.native_editing.set(Some(pos));
+        self.cx.emit(DataTableEvent::EditingChange(Some(pos)));
+    }
+
+    /// Cancels native Rust inline editing without modifying the dataset.
+    pub(crate) fn cancel_edit(&self) {
+        if self.native_editing.get_untracked().is_none() {
+            return;
+        }
+        self.skip_blur_commit.set(true);
+        self.editing_origin.set(None);
+        self.native_editing.set(None);
+        self.cx.emit(DataTableEvent::EditingChange(None));
+        self.focus_table();
+    }
+
+    /// Handles blur on the native inline input (commits unless already closed or moved to another cell).
+    pub(crate) fn handle_editor_blur(&self, pos: DataTableCellPosition) {
+        if self.native_editing.get_untracked() != Some(pos) {
+            return;
+        }
+        if self.skip_blur_commit.replace(false) {
+            return;
+        }
+        self.commit_edit(CommitAdvance::None);
+    }
+
+    /// Commits the current native editor draft directly into the bound `GridDataset` and
+    /// optionally advances into the next cell in display column order.
+    pub(crate) fn commit_edit(&self, advance: CommitAdvance) {
+        let Some(pos) = self.native_editing.get_untracked() else {
+            return;
+        };
+        let row = pos.row as usize;
+        let def = pos.column as usize;
+        let draft = self.edit_draft.get_untracked();
+        let current_ds_id = self.props.dataset_id.get_untracked();
+        let valid_origin = self
+            .editing_origin
+            .get()
+            .filter(|(origin_ds, _)| *origin_ds == current_ds_id);
+
+        if let Some((_, orig_col)) = valid_origin
+            && let Some(ds) = self.dataset_handle()
+            && let Ok(mut g) = ds.write()
+            && g.set_cell_from_input(row, orig_col, &draft)
+        {
+            let stats = g.stats();
+            drop(g);
+            self.dataset_ver.update(|v| *v += 1);
+            self.cx.emit(DataTableEvent::CellEditCommit(DataTableCellEdit {
+                row: pos.row,
+                column: pos.column,
+                orig_column: orig_col as u32,
+                rev: stats.rev,
+                row_count: stats.row_count as u32,
+                pending_changes: stats.pending_changes as u32,
+            }));
+        }
+
+        if advance == CommitAdvance::None {
+            self.skip_blur_commit.set(true);
+            self.editing_origin.set(None);
+            self.native_editing.set(None);
+            self.cx.emit(DataTableEvent::EditingChange(None));
+            self.focus_table();
+            return;
+        }
+
+        self.skip_blur_commit.set(true);
+        let row_count = untracked(|| self.row_count());
+        let next_target = {
+            let st = self.st.borrow();
+            let display_col = st.columns.display_of(def).unwrap_or(0);
+            let col_count = st.columns.len();
+            next_editable_cell(row, display_col, advance, row_count, col_count)
+                .map(|(nr, nd)| (nr, st.columns.def(nd)))
+                // Treat an unchanged position at the first/last cell as the end of navigation.
+                .filter(|&(nr, n_def)| nr != row || n_def != def)
+        };
+
+        if let Some((next_row, next_def)) = next_target {
+            self.select(
+                Some(DataTableSelection {
+                    row: Some(next_row as u32),
+                    column: Some(next_def as u32),
+                    range: None,
+                }),
+                true,
+            );
+            self.editing_origin.set(None);
+            self.native_editing.set(None);
+            self.start_edit(next_row, next_def);
+            if self.native_editing.get_untracked().is_none() {
+                self.cx.emit(DataTableEvent::EditingChange(None));
+                self.focus_table();
+            }
+        } else {
+            self.editing_origin.set(None);
+            self.native_editing.set(None);
+            self.cx.emit(DataTableEvent::EditingChange(None));
+            self.focus_table();
         }
     }
 
+    /// Sets `(row, def)` directly to SQL `NULL` in the bound `GridDataset`.
+    pub(crate) fn set_cell_null(&self, row: usize, def: usize) {
+        if !self.props.editable.get_untracked() {
+            return;
+        }
+        let rows = untracked(|| self.row_count());
+        let cols = self.st.borrow().defs.len();
+        if row >= rows || def >= cols {
+            return;
+        }
+        let orig_col = self.data_col_index(def);
+        if let Some(ds) = self.dataset_handle()
+            && let Ok(mut g) = ds.write()
+            && g.set_cell_value(row, orig_col, CellValue::Null)
+        {
+            let stats = g.stats();
+            drop(g);
+            self.dataset_ver.update(|v| *v += 1);
+            self.cx.emit(DataTableEvent::CellEditCommit(DataTableCellEdit {
+                row: row as u32,
+                column: def as u32,
+                orig_column: orig_col as u32,
+                rev: stats.rev,
+                row_count: stats.row_count as u32,
+                pending_changes: stats.pending_changes as u32,
+            }));
+        }
+        if self
+            .native_editing
+            .get_untracked()
+            .is_some_and(|p| p.row as usize == row && p.column as usize == def)
+        {
+            self.cancel_edit();
+        }
+    }
+
+    /// The row Enter / Return activates: opens native inline editing when `editable`,
+    /// otherwise reports `onRowActivate`.
+    fn activate_row(&self) {
+        let sel = self.st.borrow().selection;
+        let Some(row) = sel.row() else {
+            return;
+        };
+        if self.use_native_editor() {
+            let col = sel.column().unwrap_or_else(|| {
+                self.st
+                    .borrow()
+                    .columns
+                    .order()
+                    .first()
+                    .copied()
+                    .unwrap_or(0)
+            });
+            self.start_edit(row, col);
+            return;
+        }
+        self.cx.emit(DataTableEvent::RowActivate(row as u32));
+    }
+
     fn bind_keys(&self) {
+        let edit_dt = self.clone();
+        // While the native inline cell editor is open, intercept Tab, Shift+Tab,
+        // and Escape before platform focus traversal so spreadsheet-style cell
+        // advancement and cancel work even while the text input holds focus.
+        effect(move || {
+            if edit_dt.native_editing.get().is_none() {
+                return;
+            }
+            let always = KeyOptions {
+                when: When::Always,
+                ..Default::default()
+            };
+            let tab_next = edit_dt.clone();
+            on_key_with("tab", always, move |_| {
+                tab_next.commit_edit(CommitAdvance::NextColumn);
+            });
+            let tab_prev = edit_dt.clone();
+            on_key_with("shift+tab", always, move |_| {
+                tab_prev.commit_edit(CommitAdvance::PrevColumn);
+            });
+            let esc = edit_dt.clone();
+            on_key_with("escape", always, move |_| {
+                esc.cancel_edit();
+            });
+        });
+
         let dt = self.clone();
         // Tab moves between the cells everywhere, a terminal included, as
         // a spreadsheet's does; Escape (with nothing selected) gives up the
@@ -985,11 +1378,13 @@ impl Dt {
                     move |_| dt.key_move(movement),
                 );
             }
-            // Escape clears the selection, and with nothing selected gives
-            // up the keyboard.
+            // Escape cancels active inline editing first; otherwise clears selection,
+            // and with nothing selected gives up the keyboard.
             let esc = dt.clone();
             on_key_with("escape", KeyOptions::default(), move |_| {
-                if esc.st.borrow().selection == Selection::None {
+                if esc.native_editing.get_untracked().is_some() {
+                    esc.cancel_edit();
+                } else if esc.st.borrow().selection == Selection::None {
                     esc.set_focus(false);
                 } else {
                     esc.set_selection(Selection::None, true);
@@ -1567,6 +1962,14 @@ impl Dt {
     /// cells do not select. Shift or the secondary modifier selects only
     /// when `selectOnModifierPress`; the press is reported either way.
     fn press_hit(&self, hit: Hit, clicks: u32, modifiers: Modifiers) {
+        if let Some(ed) = self.native_editing.get_untracked() {
+            let same_cell = hit.row == Some(ed.row as usize)
+                && hit.column == Some(ed.column as usize)
+                && !hit.header;
+            if !same_cell {
+                self.commit_edit(CommitAdvance::None);
+            }
+        }
         self.focus_table();
         let cleared_active = self.st.borrow_mut().active.take().is_some();
         let Some(row) = hit.row else {
@@ -1625,9 +2028,15 @@ impl Dt {
             platform: modifiers.cmd,
         }));
         if double {
+            let target_col = hit.column.filter(|_| !hit.header);
+            if let Some(col) = target_col
+                && self.use_native_editor()
+            {
+                self.start_edit(row, col);
+            }
             self.cx.emit(DataTableEvent::DoublePress(DataTableTarget {
                 row: Some(row as u32),
-                column: hit.column.filter(|_| !hit.header).map(|c| c as u32),
+                column: target_col.map(|c| c as u32),
             }));
         }
     }
@@ -1913,8 +2322,12 @@ impl Dt {
         let css = self.font_css();
         let rows = self.row_count();
         let visible = untracked(|| self.visible_rows());
-        let start = self.props.data_start.get_untracked() as usize;
-        let loaded = start..start + self.props.data.with_untracked(|d| d.len());
+        let loaded = if let Some(ds) = self.dataset_handle() {
+            0..ds.read().map(|g| g.row_count()).unwrap_or(0)
+        } else {
+            let start = self.props.data_start.get_untracked() as usize;
+            start..start + self.props.data.with_untracked(|d| d.len())
+        };
         let from = visible.start.saturating_sub(FIT_ROWS).max(loaded.start);
         let to = (visible.end + FIT_ROWS).min(rows).min(loaded.end);
         let mut widest = measure_text(&css, &self.title(def)).0;
@@ -2015,8 +2428,12 @@ impl Dt {
 
     /// The titles and the texts of rows `start..end` (default all given).
     pub(crate) fn dump(&self, start: Option<usize>, end: Option<usize>) -> DataTableDump {
-        let first = self.props.data_start.get_untracked() as usize;
-        let given = first + self.props.data.with_untracked(|d| d.len());
+        let (first, given) = if let Some(ds) = self.dataset_handle() {
+            (0, ds.read().map(|g| g.row_count()).unwrap_or(0))
+        } else {
+            let first = self.props.data_start.get_untracked() as usize;
+            (first, first + self.props.data.with_untracked(|d| d.len()))
+        };
         let rows = self.row_count();
         let from = start.unwrap_or(first).max(first);
         let to = end.unwrap_or(given).min(given).min(rows);
