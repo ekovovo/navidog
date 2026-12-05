@@ -128,11 +128,20 @@ export function ConnectionDialog() {
         message: t("connection.test_success", { version: res.version, ms: res.latencyMs }),
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes("locked")) {
+        masterUnlockPrompt.set({
+          error: null,
+          parentWindowId: "connection-editor",
+          onUnlocked: () => {
+            void handleTest();
+          },
+        });
+        return;
+      }
       testResult.set({
         ok: false,
-        message: t("connection.test_failed", {
-          error: err instanceof Error ? err.message : String(err),
-        }),
+        message: t("connection.test_failed", { error: msg }),
       });
     } finally {
       testing.set(false);
@@ -160,6 +169,7 @@ export function ConnectionDialog() {
       if (msg.toLowerCase().includes("locked")) {
         masterUnlockPrompt.set({
           error: null,
+          parentWindowId: "connection-editor",
           onUnlocked: () => {
             void handleSave();
           },

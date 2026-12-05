@@ -53,6 +53,7 @@ export interface PasswordPromptState {
   connectionName: string;
   needsSshSecret: boolean;
   error?: string | null;
+  parentWindowId?: string;
 }
 
 export const groups = signal<ConnectionGroup[]>([]);
@@ -178,6 +179,7 @@ export const vaultStatus = signal<VaultStatus>({
 
 export interface MasterUnlockPromptState {
   error?: string | null;
+  parentWindowId?: string;
   onUnlocked?: () => void;
 }
 export const masterUnlockPrompt = signal<MasterUnlockPromptState | null>(null);

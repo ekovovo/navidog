@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,12 +14,96 @@ use navidog_db::{
     build_where_clause, quote_ident, quote_table,
 };
 use postgres_native_tls::MakeTlsConnector;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio_postgres::types::Type;
-use tokio_postgres::{Client, NoTls, Row};
+use tokio_postgres::types::{Kind, Type};
+use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
-/// PostgreSQL async driver with optional SSH bastion tunnel and native TLS.
+/// PostgreSQL async driver with optional SSH bastion tunnel, native TLS, and per-database sessions.
 pub struct PostgresDriver;
+
+#[derive(Clone)]
+struct PgConnectSpec {
+    host: String,
+    port: u16,
+    username: String,
+    password: Option<String>,
+    ssl_mode: SslMode,
+    ca_cert_path: Option<String>,
+}
+
+struct PgClientEntry {
+    client: Arc<Client>,
+    task: JoinHandle<()>,
+}
+
+async fn connect_pg_client(spec: &PgConnectSpec, dbname: &str) -> Result<PgClientEntry> {
+    let mut pg = tokio_postgres::Config::new();
+    pg.host(&spec.host)
+        .port(spec.port)
+        .user(&spec.username)
+        .dbname(dbname);
+    if let Some(pwd) = spec.password.as_deref() {
+        pg.password(pwd);
+    }
+
+    let (client, conn_task) = match spec.ssl_mode {
+        SslMode::Disable => {
+            let (client, connection) = pg
+                .connect(NoTls)
+                .await
+                .with_context(|| format!("PostgreSQL connection to database '{dbname}' failed"))?;
+            let task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            (client, task)
+        }
+        SslMode::Prefer | SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+            let mut builder = TlsConnector::builder();
+            if matches!(spec.ssl_mode, SslMode::Prefer | SslMode::Require) {
+                builder.danger_accept_invalid_certs(true);
+            }
+            if !matches!(spec.ssl_mode, SslMode::VerifyFull) {
+                builder.danger_accept_invalid_hostnames(true);
+            }
+            if let Some(ca_path) = spec.ca_cert_path.as_deref().filter(|s| !s.is_empty()) {
+                let pem = std::fs::read(ca_path)
+                    .with_context(|| format!("failed to read SSL CA cert {ca_path}"))?;
+                builder.add_root_certificate(Certificate::from_pem(&pem)?);
+            }
+            let tls = MakeTlsConnector::new(builder.build()?);
+            match pg.connect(tls).await {
+                Ok((client, connection)) => {
+                    let task = tokio::spawn(async move {
+                        let _ = connection.await;
+                    });
+                    (client, task)
+                }
+                Err(tls_err) if spec.ssl_mode == SslMode::Prefer => {
+                    let (client, connection) = pg.connect(NoTls).await.with_context(|| {
+                        format!(
+                            "PostgreSQL TLS failed ({tls_err}) and plaintext fallback failed for '{dbname}'"
+                        )
+                    })?;
+                    let task = tokio::spawn(async move {
+                        let _ = connection.await;
+                    });
+                    (client, task)
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("PostgreSQL TLS connection to database '{dbname}' failed")
+                    });
+                }
+            }
+        }
+    };
+
+    Ok(PgClientEntry {
+        client: Arc::new(client),
+        task: conn_task,
+    })
+}
 
 #[async_trait]
 impl Driver for PostgresDriver {
@@ -40,136 +126,140 @@ impl Driver for PostgresDriver {
             (config.host.clone(), config.port, None)
         };
 
-        let mut pg = tokio_postgres::Config::new();
-        pg.host(&host)
-            .port(port)
-            .user(&config.username)
-            .dbname(config.database.as_deref().unwrap_or("postgres"));
-        if let Some(pwd) = secrets.db_password.as_deref() {
-            pg.password(pwd);
-        }
+        let default_database = config
+            .database
+            .clone()
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| "postgres".to_owned());
 
-        let (client, conn_task) = match config.ssl.mode {
-            SslMode::Disable => {
-                let (client, connection) = pg
-                    .connect(NoTls)
-                    .await
-                    .context("PostgreSQL connection failed")?;
-                let task = tokio::spawn(async move {
-                    let _ = connection.await;
-                });
-                (client, task)
-            }
-            SslMode::Prefer | SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
-                let mut builder = TlsConnector::builder();
-                if matches!(config.ssl.mode, SslMode::Prefer | SslMode::Require) {
-                    builder.danger_accept_invalid_certs(true);
-                }
-                if !matches!(config.ssl.mode, SslMode::VerifyFull) {
-                    builder.danger_accept_invalid_hostnames(true);
-                }
-                if let Some(ca_path) = config.ssl.ca_cert_path.as_deref().filter(|s| !s.is_empty())
-                {
-                    let pem = std::fs::read(ca_path)
-                        .with_context(|| format!("failed to read SSL CA cert {ca_path}"))?;
-                    builder.add_root_certificate(Certificate::from_pem(&pem)?);
-                }
-                let tls = MakeTlsConnector::new(builder.build()?);
-                match pg.connect(tls).await {
-                    Ok((client, connection)) => {
-                        let task = tokio::spawn(async move {
-                            let _ = connection.await;
-                        });
-                        (client, task)
-                    }
-                    Err(tls_err) if config.ssl.mode == SslMode::Prefer => {
-                        let (client, connection) = pg
-                            .connect(NoTls)
-                            .await
-                            .with_context(|| format!("PostgreSQL TLS failed ({tls_err}) and plaintext fallback failed"))?;
-                        let task = tokio::spawn(async move {
-                            let _ = connection.await;
-                        });
-                        (client, task)
-                    }
-                    Err(err) => return Err(err).context("PostgreSQL TLS connection failed"),
-                }
-            }
+        let spec = PgConnectSpec {
+            host,
+            port,
+            username: config.username.clone(),
+            password: secrets.db_password.clone(),
+            ssl_mode: config.ssl.mode,
+            ca_cert_path: config.ssl.ca_cert_path.clone(),
         };
 
+        let initial = connect_pg_client(&spec, &default_database).await?;
+        let mut clients = HashMap::new();
+        clients.insert(default_database.clone(), initial);
+
         Ok(Box::new(PostgresSession {
-            client,
-            default_database: config
-                .database
-                .clone()
-                .unwrap_or_else(|| "postgres".to_owned()),
-            _conn_task: conn_task,
+            spec,
+            default_database: default_database.clone(),
+            clients: Mutex::new(clients),
+            tx_database: Mutex::new(default_database),
             _tunnel: tunnel,
         }))
     }
 }
 
 pub struct PostgresSession {
-    client: Client,
+    spec: PgConnectSpec,
     default_database: String,
-    _conn_task: JoinHandle<()>,
+    /// PostgreSQL connections are bound to a single database; cache one client per database
+    /// while sharing the underlying SSH tunnel and TLS configuration.
+    clients: Mutex<HashMap<String, PgClientEntry>>,
+    tx_database: Mutex<String>,
     _tunnel: Option<SshTunnel>,
+}
+
+impl PostgresSession {
+    fn resolve_database<'a>(&'a self, database: Option<&'a str>) -> &'a str {
+        database
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(&self.default_database)
+    }
+
+    async fn client_for(&self, database: Option<&str>) -> Result<Arc<Client>> {
+        let db = self.resolve_database(database).to_owned();
+        let guard = self.clients.lock().await;
+        if let Some(entry) = guard.get(&db)
+            && !entry.client.is_closed()
+        {
+            return Ok(Arc::clone(&entry.client));
+        }
+        // Drop lock while establishing a new TCP/TLS connection to avoid blocking other DBs.
+        drop(guard);
+
+        let entry = connect_pg_client(&self.spec, &db).await?;
+        let client = Arc::clone(&entry.client);
+        let mut guard = self.clients.lock().await;
+        if let Some(old) = guard.insert(db, entry) {
+            old.task.abort();
+        }
+        Ok(client)
+    }
 }
 
 impl Drop for PostgresSession {
     fn drop(&mut self) {
-        self._conn_task.abort();
+        if let Ok(mut guard) = self.clients.try_lock() {
+            for (_, entry) in guard.drain() {
+                entry.task.abort();
+            }
+        }
     }
 }
 
-fn pg_cell_from_row(row: &Row, idx: usize) -> CellValue {
-    let col_type = row.columns()[idx].type_();
-    match *col_type {
-        Type::BOOL => match row.try_get::<_, Option<bool>>(idx) {
-            Ok(Some(v)) => CellValue::Bool(v),
-            Ok(None) => CellValue::Null,
-            Err(_) => CellValue::Null,
+fn pg_type_display_name(ty: &Type) -> String {
+    match ty.kind() {
+        Kind::Array(inner) => format!("{}[]", inner.name()),
+        _ => ty.name().to_owned(),
+    }
+}
+
+fn decode_pg_bytea_hex(s: &str) -> Option<Vec<u8>> {
+    let hex = s.strip_prefix("\\x")?;
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+/// Converts a PostgreSQL simple-query text value into a typed `CellValue`.
+///
+/// Using PostgreSQL's simple query protocol delegates formatting of every built-in and
+/// user-defined type (`timestamptz`, `numeric`, `uuid`, `inet`, `interval`, enums, arrays,
+/// ranges, PostGIS, etc.) to the server's own `typoutput` function so values are never lost
+/// to binary `FromSql` mismatches.
+fn pg_simple_cell(raw: Option<&str>, data_type: Option<&str>) -> CellValue {
+    let Some(s) = raw else {
+        return CellValue::Null;
+    };
+    let ty = data_type.unwrap_or("").trim().to_ascii_lowercase();
+    match ty.as_str() {
+        "bool" | "boolean" => match s {
+            "t" | "true" => CellValue::Bool(true),
+            "f" | "false" => CellValue::Bool(false),
+            _ => CellValue::Text(s.to_owned()),
         },
-        Type::INT2 => match row.try_get::<_, Option<i16>>(idx) {
-            Ok(Some(v)) => CellValue::Int(i64::from(v)),
-            _ => CellValue::Null,
-        },
-        Type::INT4 => match row.try_get::<_, Option<i32>>(idx) {
-            Ok(Some(v)) => CellValue::Int(i64::from(v)),
-            _ => CellValue::Null,
-        },
-        Type::INT8 => match row.try_get::<_, Option<i64>>(idx) {
-            Ok(Some(v)) => CellValue::Int(v),
-            _ => CellValue::Null,
-        },
-        Type::FLOAT4 => match row.try_get::<_, Option<f32>>(idx) {
-            Ok(Some(v)) => CellValue::Float(f64::from(v)),
-            _ => CellValue::Null,
-        },
-        Type::FLOAT8 => match row.try_get::<_, Option<f64>>(idx) {
-            Ok(Some(v)) => CellValue::Float(v),
-            _ => CellValue::Null,
-        },
-        Type::BYTEA => match row.try_get::<_, Option<Vec<u8>>>(idx) {
-            Ok(Some(v)) => CellValue::Bytes(v),
-            _ => CellValue::Null,
-        },
-        Type::JSON | Type::JSONB => match row.try_get::<_, Option<serde_json::Value>>(idx) {
-            Ok(Some(v)) => CellValue::Json(v.to_string()),
-            _ => CellValue::Null,
-        },
-        _ => match row.try_get::<_, Option<String>>(idx) {
-            Ok(Some(s)) => CellValue::Text(s),
-            Ok(None) => CellValue::Null,
-            Err(_) => {
-                // Fallback to raw text representation for custom/timestamp/numeric types.
-                row.try_get::<_, Option<&str>>(idx)
-                    .ok()
-                    .flatten()
-                    .map(|s| CellValue::Text(s.to_owned()))
-                    .unwrap_or(CellValue::Null)
-            }
-        },
+        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" => s
+            .parse::<i64>()
+            .map(CellValue::Int)
+            .unwrap_or_else(|_| CellValue::Text(s.to_owned())),
+        "float4" | "float8" | "real" | "double precision" => s
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(CellValue::Float)
+            .unwrap_or_else(|| CellValue::Text(s.to_owned())),
+        "json" | "jsonb" => CellValue::Json(s.to_owned()),
+        "bytea" => decode_pg_bytea_hex(s)
+            .map(CellValue::Bytes)
+            .unwrap_or_else(|| CellValue::Text(s.to_owned())),
+        // Preserve exact string representation for numeric/decimal, timestamps, dates,
+        // intervals, uuid, inet, arrays, enums, custom types, and text.
+        _ => CellValue::Text(s.to_owned()),
     }
 }
 
@@ -184,18 +274,20 @@ fn split_pg_statements(sql: &str) -> Vec<String> {
 impl Session for PostgresSession {
     async fn ping(&self) -> Result<u64> {
         let start = Instant::now();
-        let _ = self.client.simple_query("SELECT 1").await?;
+        let client = self.client_for(None).await?;
+        let _ = client.simple_query("SELECT 1").await?;
         Ok(start.elapsed().as_millis() as u64)
     }
 
     async fn server_version(&self) -> Result<String> {
-        let row = self.client.query_one("SELECT version()", &[]).await?;
+        let client = self.client_for(None).await?;
+        let row = client.query_one("SELECT version()", &[]).await?;
         Ok(row.get(0))
     }
 
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>> {
-        let rows = self
-            .client
+        let client = self.client_for(None).await?;
+        let rows = client
             .query(
                 "SELECT datname, pg_encoding_to_char(encoding), datcollate \
                  FROM pg_database WHERE datistemplate = false ORDER BY datname",
@@ -212,9 +304,9 @@ impl Session for PostgresSession {
             .collect())
     }
 
-    async fn list_schemas(&self, _database: Option<&str>) -> Result<Vec<SchemaInfo>> {
-        let rows = self
-            .client
+    async fn list_schemas(&self, database: Option<&str>) -> Result<Vec<SchemaInfo>> {
+        let client = self.client_for(database).await?;
+        let rows = client
             .query(
                 "SELECT nspname, pg_get_userbyid(nspowner) \
                  FROM pg_namespace \
@@ -234,15 +326,15 @@ impl Session for PostgresSession {
 
     async fn list_objects(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         kind: ObjectKind,
     ) -> Result<Vec<ObjectSummary>> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         match kind {
             ObjectKind::Table => {
-                let rows = self
-                    .client
+                let rows = client
                     .query(
                         "SELECT c.relname, \
                                 GREATEST(c.reltuples::bigint, 0), \
@@ -270,8 +362,7 @@ impl Session for PostgresSession {
                     .collect())
             }
             ObjectKind::View => {
-                let rows = self
-                    .client
+                let rows = client
                     .query(
                         "SELECT c.relname, obj_description(c.oid, 'pg_class') \
                          FROM pg_class c \
@@ -297,8 +388,7 @@ impl Session for PostgresSession {
             }
             ObjectKind::Function | ObjectKind::Procedure => {
                 let prokind = if kind == ObjectKind::Function { "f" } else { "p" };
-                let rows = self
-                    .client
+                let rows = client
                     .query(
                         "SELECT p.proname, obj_description(p.oid, 'pg_proc') \
                          FROM pg_proc p \
@@ -323,8 +413,7 @@ impl Session for PostgresSession {
                     .collect())
             }
             ObjectKind::Trigger => {
-                let rows = self
-                    .client
+                let rows = client
                     .query(
                         "SELECT DISTINCT trigger_name FROM information_schema.triggers \
                          WHERE trigger_schema = $1 ORDER BY trigger_name",
@@ -351,14 +440,15 @@ impl Session for PostgresSession {
 
     async fn describe_table(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableMetadata> {
+        let db_name = self.resolve_database(database).to_owned();
+        let client = self.client_for(Some(&db_name)).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
 
-        let pk_rows = self
-            .client
+        let pk_rows = client
             .query(
                 "SELECT a.attname \
                  FROM pg_index i \
@@ -372,8 +462,7 @@ impl Session for PostgresSession {
         let pk_cols: std::collections::HashSet<String> =
             pk_rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
 
-        let col_rows = self
-            .client
+        let col_rows = client
             .query(
                 "SELECT a.attname, \
                         pg_catalog.format_type(a.atttypid, a.atttypmod), \
@@ -417,8 +506,7 @@ impl Session for PostgresSession {
             })
             .collect();
 
-        let idx_rows = self
-            .client
+        let idx_rows = client
             .query(
                 "SELECT ic.relname, i.indisunique, i.indisprimary, am.amname, \
                         ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) \
@@ -446,8 +534,7 @@ impl Session for PostgresSession {
             })
             .collect();
 
-        let fk_rows = self
-            .client
+        let fk_rows = client
             .query(
                 "SELECT con.conname, \
                         rn.nspname, \
@@ -482,8 +569,7 @@ impl Session for PostgresSession {
             })
             .collect();
 
-        let chk_rows = self
-            .client
+        let chk_rows = client
             .query(
                 "SELECT con.conname, pg_get_constraintdef(con.oid) \
                  FROM pg_constraint con \
@@ -502,8 +588,7 @@ impl Session for PostgresSession {
             })
             .collect();
 
-        let trig_rows = self
-            .client
+        let trig_rows = client
             .query(
                 "SELECT tgname, pg_get_triggerdef(t.oid) \
                  FROM pg_trigger t \
@@ -524,8 +609,7 @@ impl Session for PostgresSession {
             })
             .collect();
 
-        let comment: Option<String> = self
-            .client
+        let comment: Option<String> = client
             .query_opt(
                 "SELECT obj_description(c.oid, 'pg_class') \
                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -537,7 +621,7 @@ impl Session for PostgresSession {
 
         Ok(TableMetadata {
             dialect: Dialect::Postgres,
-            database: Some(self.default_database.clone()),
+            database: Some(db_name),
             schema: Some(sc.to_owned()),
             name: table.to_owned(),
             engine: Some("PostgreSQL".to_owned()),
@@ -554,16 +638,16 @@ impl Session for PostgresSession {
 
     async fn object_ddl(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         kind: ObjectKind,
         name: &str,
     ) -> Result<String> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         match kind {
             ObjectKind::View => {
-                let row = self
-                    .client
+                let row = client
                     .query_opt(
                         "SELECT pg_get_viewdef(c.oid, true) \
                          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -582,8 +666,7 @@ impl Session for PostgresSession {
                     .unwrap_or_default())
             }
             ObjectKind::Function | ObjectKind::Procedure => {
-                let row = self
-                    .client
+                let row = client
                     .query_opt(
                         "SELECT pg_get_functiondef(p.oid) \
                          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
@@ -594,7 +677,7 @@ impl Session for PostgresSession {
                 Ok(row.map(|r| r.get(0)).unwrap_or_default())
             }
             ObjectKind::Table => {
-                let meta = self.describe_table(None, Some(sc), name).await?;
+                let meta = self.describe_table(database, Some(sc), name).await?;
                 let mut lines = Vec::new();
                 for col in &meta.columns {
                     let mut def = format!(
@@ -626,8 +709,7 @@ impl Session for PostgresSession {
                 ))
             }
             ObjectKind::Trigger => {
-                let row = self
-                    .client
+                let row = client
                     .query_opt(
                         "SELECT pg_get_triggerdef(t.oid) \
                          FROM pg_trigger t \
@@ -645,8 +727,10 @@ impl Session for PostgresSession {
 
     async fn read_page(&self, req: &TableReadRequest) -> Result<PageResult> {
         let start = Instant::now();
+        let db = req.database.as_deref();
+        let client = self.client_for(db).await?;
         let sc = req.schema.as_deref().filter(|s| !s.is_empty()).unwrap_or("public");
-        let meta = self.describe_table(None, Some(sc), &req.table).await.ok();
+        let meta = self.describe_table(db, Some(sc), &req.table).await.ok();
         let fk_cols: std::collections::HashSet<String> = meta
             .as_ref()
             .map(|m| {
@@ -679,37 +763,56 @@ impl Session for PostgresSession {
         }
         select_sql.push_str(&format!(" LIMIT {page_size} OFFSET {offset}"));
 
-        let total_rows = self
-            .client
+        let total_rows = client
             .query_one(&count_sql, &[])
             .await
             .ok()
             .map(|r| r.get::<_, i64>(0).max(0) as u64);
 
-        let raw_rows = self.client.query(&select_sql, &[]).await?;
-        let columns: Vec<ResultColumn> = if let Some(first) = raw_rows.first() {
-            first
-                .columns()
-                .iter()
-                .map(|c| {
-                    let name = c.name().to_owned();
-                    let col_meta = meta
-                        .as_ref()
-                        .and_then(|m| m.columns.iter().find(|mc| mc.name == name));
-                    ResultColumn {
-                        primary_key: col_meta.map(|m| m.primary_key).unwrap_or(false),
-                        foreign_key: fk_cols.contains(&name),
-                        nullable: col_meta.map(|m| m.nullable).unwrap_or(true),
-                        data_type: col_meta
-                            .map(|m| m.data_type.clone())
-                            .unwrap_or_else(|| c.type_().name().to_owned()),
-                        comment: col_meta.and_then(|m| m.comment.clone()),
-                        name,
-                    }
-                })
-                .collect()
-        } else if let Some(m) = &meta {
-            m.columns
+        let msgs = client.simple_query(&select_sql).await?;
+        let mut columns: Vec<ResultColumn> = Vec::new();
+        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+
+        for msg in msgs {
+            match msg {
+                SimpleQueryMessage::RowDescription(desc) => {
+                    columns = desc
+                        .iter()
+                        .map(|c| {
+                            let name = c.name().to_owned();
+                            let col_meta = meta
+                                .as_ref()
+                                .and_then(|m| m.columns.iter().find(|mc| mc.name == name));
+                            ResultColumn {
+                                primary_key: col_meta.map(|m| m.primary_key).unwrap_or(false),
+                                foreign_key: fk_cols.contains(&name),
+                                nullable: col_meta.map(|m| m.nullable).unwrap_or(true),
+                                data_type: col_meta
+                                    .map(|m| m.data_type.clone())
+                                    .unwrap_or_default(),
+                                comment: col_meta.and_then(|m| m.comment.clone()),
+                                name,
+                            }
+                        })
+                        .collect();
+                }
+                SimpleQueryMessage::Row(r) => {
+                    let row_cells = (0..r.len())
+                        .map(|i| {
+                            pg_simple_cell(r.get(i), columns.get(i).map(|c| c.data_type.as_str()))
+                        })
+                        .collect();
+                    rows.push(row_cells);
+                }
+                _ => {}
+            }
+        }
+
+        if columns.is_empty()
+            && let Some(m) = &meta
+        {
+            columns = m
+                .columns
                 .iter()
                 .map(|c| ResultColumn {
                     name: c.name.clone(),
@@ -719,15 +822,8 @@ impl Session for PostgresSession {
                     nullable: c.nullable,
                     comment: c.comment.clone(),
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let rows = raw_rows
-            .iter()
-            .map(|r| (0..r.len()).map(|i| pg_cell_from_row(r, i)).collect())
-            .collect();
+                .collect();
+        }
 
         Ok(PageResult {
             columns,
@@ -740,90 +836,134 @@ impl Session for PostgresSession {
 
     async fn apply_changes(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         table: &str,
         changes: &[RowChange],
     ) -> Result<Vec<String>> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let stmts = build_row_change_sql(Dialect::Postgres, Some(sc), table, changes)?;
-        self.client.batch_execute("BEGIN;").await?;
+        client.batch_execute("BEGIN;").await?;
         for sql in &stmts {
-            if let Err(err) = self.client.batch_execute(sql).await {
-                let _ = self.client.batch_execute("ROLLBACK;").await;
+            if let Err(err) = client.batch_execute(sql).await {
+                let _ = client.batch_execute("ROLLBACK;").await;
                 return Err(err).with_context(|| format!("failed executing: {sql}"));
             }
         }
-        self.client.batch_execute("COMMIT;").await?;
+        client.batch_execute("COMMIT;").await?;
         Ok(stmts)
     }
 
-    async fn execute_sql(&self, _database: Option<&str>, sql: &str) -> Result<QueryExecution> {
+    async fn execute_sql(&self, database: Option<&str>, sql: &str) -> Result<QueryExecution> {
         let total_start = Instant::now();
+        let db_name = self.resolve_database(database).to_owned();
+        let client = self.client_for(Some(&db_name)).await?;
+        *self.tx_database.lock().await = db_name;
+
         let statements = split_pg_statements(sql);
         let mut results = Vec::new();
 
         for stmt_sql in statements {
             let start = Instant::now();
-            let prepared = self.client.prepare(&stmt_sql).await;
-            match prepared {
-                Ok(stmt) if !stmt.columns().is_empty() => {
-                    let raw_rows = self.client.query(&stmt, &[]).await?;
-                    let columns: Vec<ResultColumn> = stmt
-                        .columns()
+            // Prepare only to enrich column type metadata when PostgreSQL supports it
+            // (utility/DDL statements like SET, SHOW, CREATE TABLE cannot be prepared).
+            let prepared_types: Option<Vec<String>> = client
+                .prepare(&stmt_sql)
+                .await
+                .ok()
+                .filter(|s| !s.columns().is_empty())
+                .map(|s| {
+                    s.columns()
                         .iter()
-                        .map(|c| ResultColumn {
-                            name: c.name().to_owned(),
-                            data_type: c.type_().name().to_owned(),
-                            primary_key: false,
-                            foreign_key: false,
-                            nullable: true,
-                            comment: None,
-                        })
-                        .collect();
-                    let rows: Vec<Vec<CellValue>> = raw_rows
-                        .iter()
-                        .map(|r| (0..r.len()).map(|i| pg_cell_from_row(r, i)).collect())
-                        .collect();
-                    let count = rows.len() as u64;
-                    results.push(QueryResultSet {
-                        statement: stmt_sql,
-                        columns,
-                        rows,
-                        affected_rows: count,
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                        message: format!("{count} row(s) returned"),
-                        editable_table: None,
-                        editable_schema: None,
-                    });
+                        .map(|c| pg_type_display_name(c.type_()))
+                        .collect()
+                });
+
+            let msgs = client.simple_query(&stmt_sql).await?;
+            let mut cur_cols: Vec<ResultColumn> = Vec::new();
+            let mut cur_rows: Vec<Vec<CellValue>> = Vec::new();
+            let mut produced_any = false;
+
+            for msg in msgs {
+                match msg {
+                    SimpleQueryMessage::RowDescription(desc) => {
+                        cur_cols = desc
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, c)| ResultColumn {
+                                name: c.name().to_owned(),
+                                data_type: prepared_types
+                                    .as_ref()
+                                    .and_then(|tys| tys.get(idx))
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                primary_key: false,
+                                foreign_key: false,
+                                nullable: true,
+                                comment: None,
+                            })
+                            .collect();
+                        cur_rows.clear();
+                    }
+                    SimpleQueryMessage::Row(r) => {
+                        let cells = (0..r.len())
+                            .map(|i| {
+                                pg_simple_cell(
+                                    r.get(i),
+                                    cur_cols.get(i).map(|c| c.data_type.as_str()),
+                                )
+                            })
+                            .collect();
+                        cur_rows.push(cells);
+                    }
+                    SimpleQueryMessage::CommandComplete(affected) => {
+                        produced_any = true;
+                        let elapsed_ms = start.elapsed().as_millis() as u64;
+                        if !cur_cols.is_empty() {
+                            let count = cur_rows.len() as u64;
+                            results.push(QueryResultSet {
+                                statement: stmt_sql.clone(),
+                                columns: std::mem::take(&mut cur_cols),
+                                rows: std::mem::take(&mut cur_rows),
+                                affected_rows: count,
+                                elapsed_ms,
+                                message: format!("{count} row(s) returned"),
+                                editable_table: None,
+                                editable_schema: None,
+                            });
+                        } else {
+                            results.push(QueryResultSet {
+                                statement: stmt_sql.clone(),
+                                columns: Vec::new(),
+                                rows: Vec::new(),
+                                affected_rows: affected,
+                                elapsed_ms,
+                                message: if affected > 0 {
+                                    format!("{affected} row(s) affected")
+                                } else {
+                                    "Command completed".to_owned()
+                                },
+                                editable_table: None,
+                                editable_schema: None,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
-                Ok(stmt) => {
-                    let affected = self.client.execute(&stmt, &[]).await?;
-                    results.push(QueryResultSet {
-                        statement: stmt_sql,
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        affected_rows: affected,
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                        message: format!("{affected} row(s) affected"),
-                        editable_table: None,
-                        editable_schema: None,
-                    });
-                }
-                Err(_) => {
-                    // DDL or utility commands that cannot be prepared fall back to batch_execute.
-                    self.client.batch_execute(&stmt_sql).await?;
-                    results.push(QueryResultSet {
-                        statement: stmt_sql,
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        affected_rows: 0,
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                        message: "Command completed".to_owned(),
-                        editable_table: None,
-                        editable_schema: None,
-                    });
-                }
+            }
+
+            if !produced_any {
+                results.push(QueryResultSet {
+                    statement: stmt_sql,
+                    columns: cur_cols,
+                    rows: cur_rows,
+                    affected_rows: 0,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    message: "Command completed".to_owned(),
+                    editable_table: None,
+                    editable_schema: None,
+                });
             }
         }
 
@@ -834,7 +974,10 @@ impl Session for PostgresSession {
     }
 
     async fn explain_sql(&self, database: Option<&str>, sql: &str) -> Result<QueryResultSet> {
-        let explain = format!("EXPLAIN (ANALYZE false, FORMAT TEXT) {}", sql.trim().trim_end_matches(';'));
+        let explain = format!(
+            "EXPLAIN (ANALYZE false, FORMAT TEXT) {}",
+            sql.trim().trim_end_matches(';')
+        );
         let exec = self.execute_sql(database, &explain).await?;
         exec.results
             .into_iter()
@@ -843,27 +986,34 @@ impl Session for PostgresSession {
     }
 
     async fn begin_tx(&self) -> Result<()> {
-        self.client.batch_execute("BEGIN;").await?;
+        let db = self.tx_database.lock().await.clone();
+        let client = self.client_for(Some(&db)).await?;
+        client.batch_execute("BEGIN;").await?;
         Ok(())
     }
 
     async fn commit_tx(&self) -> Result<()> {
-        self.client.batch_execute("COMMIT;").await?;
+        let db = self.tx_database.lock().await.clone();
+        let client = self.client_for(Some(&db)).await?;
+        client.batch_execute("COMMIT;").await?;
         Ok(())
     }
 
     async fn rollback_tx(&self) -> Result<()> {
-        self.client.batch_execute("ROLLBACK;").await?;
+        let db = self.tx_database.lock().await.clone();
+        let client = self.client_for(Some(&db)).await?;
+        client.batch_execute("ROLLBACK;").await?;
         Ok(())
     }
 
     async fn maintain_table(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         table: &str,
         action: MaintenanceAction,
     ) -> Result<MaintenanceOutput> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let target = quote_table(Dialect::Postgres, Some(sc), table);
         let sql = match action {
@@ -879,7 +1029,7 @@ impl Session for PostgresSession {
             }
         };
         let start = Instant::now();
-        self.client.batch_execute(&sql).await?;
+        client.batch_execute(&sql).await?;
         Ok(MaintenanceOutput {
             action,
             sql,
@@ -895,6 +1045,7 @@ impl Session for PostgresSession {
         charset: Option<&str>,
         collation: Option<&str>,
     ) -> Result<()> {
+        let client = self.client_for(None).await?;
         let mut sql = format!("CREATE DATABASE {}", quote_ident(Dialect::Postgres, name));
         if let Some(enc) = charset.filter(|s| !s.is_empty()) {
             sql.push_str(&format!(" ENCODING '{enc}'"));
@@ -902,31 +1053,33 @@ impl Session for PostgresSession {
         if let Some(col) = collation.filter(|s| !s.is_empty()) {
             sql.push_str(&format!(" LC_COLLATE '{col}'"));
         }
-        self.client.batch_execute(&sql).await?;
+        client.batch_execute(&sql).await?;
         Ok(())
     }
 
     async fn create_schema(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         name: &str,
         owner: Option<&str>,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let mut sql = format!("CREATE SCHEMA {}", quote_ident(Dialect::Postgres, name));
         if let Some(o) = owner.filter(|s| !s.is_empty()) {
             sql.push_str(&format!(" AUTHORIZATION {}", quote_ident(Dialect::Postgres, o)));
         }
-        self.client.batch_execute(&sql).await?;
+        client.batch_execute(&sql).await?;
         Ok(())
     }
 
     async fn drop_object(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         kind: ObjectKind,
         name: &str,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let target = quote_table(Dialect::Postgres, Some(sc), name);
         let kw = match kind {
@@ -936,7 +1089,7 @@ impl Session for PostgresSession {
             ObjectKind::Procedure => "PROCEDURE",
             _ => bail!("unsupported PostgreSQL drop object kind {kind:?}"),
         };
-        self.client
+        client
             .batch_execute(&format!("DROP {kw} IF EXISTS {target};"))
             .await?;
         Ok(())
@@ -944,12 +1097,13 @@ impl Session for PostgresSession {
 
     async fn rename_object(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         kind: ObjectKind,
         old_name: &str,
         new_name: &str,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let src = quote_table(Dialect::Postgres, Some(sc), old_name);
         let dst = quote_ident(Dialect::Postgres, new_name);
@@ -958,7 +1112,7 @@ impl Session for PostgresSession {
             ObjectKind::View => "VIEW",
             _ => bail!("PostgreSQL direct rename only supported for tables and views"),
         };
-        self.client
+        client
             .batch_execute(&format!("ALTER {kw} {src} RENAME TO {dst};"))
             .await?;
         Ok(())
@@ -966,22 +1120,23 @@ impl Session for PostgresSession {
 
     async fn duplicate_table(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         source: &str,
         target: &str,
         with_data: bool,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let src = quote_table(Dialect::Postgres, Some(sc), source);
         let dst = quote_table(Dialect::Postgres, Some(sc), target);
-        self.client
+        client
             .batch_execute(&format!(
                 "CREATE TABLE {dst} (LIKE {src} INCLUDING ALL);"
             ))
             .await?;
         if with_data {
-            self.client
+            client
                 .batch_execute(&format!("INSERT INTO {dst} SELECT * FROM {src};"))
                 .await?;
         }
@@ -990,13 +1145,14 @@ impl Session for PostgresSession {
 
     async fn truncate_table(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         table: &str,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let target = quote_table(Dialect::Postgres, Some(sc), table);
-        self.client
+        client
             .batch_execute(&format!("TRUNCATE TABLE {target};"))
             .await?;
         Ok(())
@@ -1004,13 +1160,14 @@ impl Session for PostgresSession {
 
     async fn empty_table(
         &self,
-        _database: Option<&str>,
+        database: Option<&str>,
         schema: Option<&str>,
         table: &str,
     ) -> Result<()> {
+        let client = self.client_for(database).await?;
         let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
         let target = quote_table(Dialect::Postgres, Some(sc), table);
-        self.client
+        client
             .batch_execute(&format!("DELETE FROM {target};"))
             .await?;
         Ok(())
@@ -1037,6 +1194,35 @@ mod tests {
         assert_eq!(stmts[1], "SELECT f()");
     }
 
+    #[test]
+    fn decodes_pg_simple_query_types_without_losing_values() {
+        assert_eq!(
+            pg_simple_cell(Some("2026-01-15 08:30:00+00"), Some("timestamp with time zone")),
+            CellValue::Text("2026-01-15 08:30:00+00".to_owned())
+        );
+        assert_eq!(
+            pg_simple_cell(Some("12345.67"), Some("numeric(10,2)")),
+            CellValue::Text("12345.67".to_owned())
+        );
+        assert_eq!(
+            pg_simple_cell(Some("t"), Some("boolean")),
+            CellValue::Bool(true)
+        );
+        assert_eq!(
+            pg_simple_cell(Some("42"), Some("bigint")),
+            CellValue::Int(42)
+        );
+        assert_eq!(
+            pg_simple_cell(Some(r#"{"a":1}"#), Some("jsonb")),
+            CellValue::Json(r#"{"a":1}"#.to_owned())
+        );
+        assert_eq!(
+            pg_simple_cell(Some("\\xdeadbeef"), Some("bytea")),
+            CellValue::Bytes(vec![0xde, 0xad, 0xbe, 0xef])
+        );
+        assert_eq!(pg_simple_cell(None, Some("timestamptz")), CellValue::Null);
+    }
+
     #[tokio::test]
     #[ignore = "requires Docker PostgreSQL instance from docker-compose.yml on localhost:15432"]
     async fn live_postgres_integration() {
@@ -1056,24 +1242,51 @@ mod tests {
             .await
             .unwrap();
         assert!(session.ping().await.is_ok());
-        let schemas = session.list_schemas(None).await.unwrap();
+        let schemas = session.list_schemas(Some("navidog_test")).await.unwrap();
         assert!(schemas.iter().any(|s| s.name == "public"));
 
+        // Verify database isolation and rich PostgreSQL type decoding via simple_query.
         session
             .execute_sql(
-                None,
-                "DROP TABLE IF EXISTS public.navidog_it; CREATE TABLE public.navidog_it (id SERIAL PRIMARY KEY, name TEXT NOT NULL); INSERT INTO public.navidog_it (name) VALUES ('alpha'), ('beta');",
+                Some("navidog_test"),
+                "DROP TABLE IF EXISTS public.navidog_it; \
+                 CREATE TABLE public.navidog_it (\
+                   id SERIAL PRIMARY KEY, \
+                   name TEXT NOT NULL, \
+                   amount NUMERIC(10,2) NOT NULL, \
+                   created_at TIMESTAMPTZ NOT NULL DEFAULT '2026-01-15 08:30:00+00', \
+                   ref_id UUID NOT NULL DEFAULT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', \
+                   client_ip INET NOT NULL DEFAULT '192.168.1.10', \
+                   dob DATE NOT NULL DEFAULT '2000-05-01', \
+                   span INTERVAL NOT NULL DEFAULT '2 days 03:00:00', \
+                   tags TEXT[] NOT NULL DEFAULT ARRAY['vip','beta'], \
+                   meta JSONB NOT NULL DEFAULT '{\"k\":1}'::jsonb, \
+                   raw BYTEA NOT NULL DEFAULT '\\xdeadbeef'::bytea\
+                 ); \
+                 INSERT INTO public.navidog_it (name, amount) VALUES ('alpha', 19.95), ('beta', 0.50);",
             )
             .await
             .unwrap();
-        let meta = session
-            .describe_table(None, Some("public"), "navidog_it")
+
+        let pg_tables = session
+            .list_objects(Some("postgres"), Some("public"), ObjectKind::Table)
             .await
             .unwrap();
-        assert_eq!(meta.columns.len(), 2);
+        assert!(
+            !pg_tables.iter().any(|t| t.name == "navidog_it"),
+            "postgres database must not show tables from navidog_test"
+        );
+
+        let meta = session
+            .describe_table(Some("navidog_test"), Some("public"), "navidog_it")
+            .await
+            .unwrap();
+        assert_eq!(meta.columns.len(), 11);
+        assert_eq!(meta.database.as_deref(), Some("navidog_test"));
+
         let page = session
             .read_page(&TableReadRequest {
-                database: None,
+                database: Some("navidog_test".into()),
                 schema: Some("public".into()),
                 table: "navidog_it".into(),
                 page: 0,
@@ -1086,13 +1299,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0][2], CellValue::Text("19.95".into()));
+        assert!(matches!(&page.rows[0][3], CellValue::Text(ts) if ts.contains("2026-01-15")));
+        assert_eq!(
+            page.rows[0][4],
+            CellValue::Text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11".into())
+        );
+        assert_eq!(page.rows[0][5], CellValue::Text("192.168.1.10".into()));
+        assert_eq!(page.rows[0][6], CellValue::Text("2000-05-01".into()));
+        assert!(matches!(&page.rows[0][7], CellValue::Text(s) if s.contains("2 days")));
+        assert_eq!(page.rows[0][8], CellValue::Text("{vip,beta}".into()));
+        assert_eq!(page.rows[0][9], CellValue::Json("{\"k\": 1}".into()));
+        assert_eq!(page.rows[0][10], CellValue::Bytes(vec![0xde, 0xad, 0xbe, 0xef]));
+
         let maint = session
-            .maintain_table(None, Some("public"), "navidog_it", MaintenanceAction::Analyze)
+            .maintain_table(
+                Some("navidog_test"),
+                Some("public"),
+                "navidog_it",
+                MaintenanceAction::Analyze,
+            )
             .await
             .unwrap();
         assert!(maint.succeeded);
         session
-            .drop_object(None, Some("public"), ObjectKind::Table, "navidog_it")
+            .drop_object(
+                Some("navidog_test"),
+                Some("public"),
+                ObjectKind::Table,
+                "navidog_it",
+            )
             .await
             .unwrap();
     }

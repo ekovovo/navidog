@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
+use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
-use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, Value};
+use mysql_async::{Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, Value};
 use navidog_core::{ConnectionConfig, Dialect, SslMode};
 use navidog_db::{
     CellValue, CheckConstraintInfo, ColumnInfo, ConnectSecrets, DatabaseInfo, Driver,
@@ -147,17 +148,92 @@ impl ConnGuard<'_> {
     }
 }
 
-fn mysql_value_to_cell(v: Value) -> CellValue {
+fn mysql_sql_type(ty: ColumnType, flags: ColumnFlags, charset: u16) -> String {
+    use ColumnType::*;
+    // Charset 63 is MySQL's `binary` collation: the column holds raw bytes, not text.
+    let binary = charset == 63;
+    let text_or = |text: &'static str, bytes: &'static str| if binary { bytes } else { text };
+    let name = match ty {
+        MYSQL_TYPE_TINY => "tinyint",
+        MYSQL_TYPE_SHORT => "smallint",
+        MYSQL_TYPE_INT24 => "mediumint",
+        MYSQL_TYPE_LONG => "int",
+        MYSQL_TYPE_LONGLONG => "bigint",
+        MYSQL_TYPE_FLOAT => "float",
+        MYSQL_TYPE_DOUBLE => "double",
+        MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL => "decimal",
+        MYSQL_TYPE_TIMESTAMP | MYSQL_TYPE_TIMESTAMP2 => "timestamp",
+        MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => "date",
+        MYSQL_TYPE_TIME | MYSQL_TYPE_TIME2 => "time",
+        MYSQL_TYPE_DATETIME | MYSQL_TYPE_DATETIME2 => "datetime",
+        MYSQL_TYPE_YEAR => "year",
+        MYSQL_TYPE_BIT => "bit",
+        MYSQL_TYPE_JSON => "json",
+        MYSQL_TYPE_GEOMETRY => "geometry",
+        MYSQL_TYPE_ENUM => "enum",
+        MYSQL_TYPE_SET => "set",
+        MYSQL_TYPE_VARCHAR | MYSQL_TYPE_VAR_STRING => text_or("varchar", "varbinary"),
+        MYSQL_TYPE_STRING if flags.contains(ColumnFlags::ENUM_FLAG) => "enum",
+        MYSQL_TYPE_STRING if flags.contains(ColumnFlags::SET_FLAG) => "set",
+        MYSQL_TYPE_STRING => text_or("char", "binary"),
+        MYSQL_TYPE_TINY_BLOB => text_or("tinytext", "tinyblob"),
+        MYSQL_TYPE_BLOB => text_or("text", "blob"),
+        MYSQL_TYPE_MEDIUM_BLOB => text_or("mediumtext", "mediumblob"),
+        MYSQL_TYPE_LONG_BLOB => text_or("longtext", "longblob"),
+        _ => return format!("{ty:?}"),
+    };
+    let numeric = matches!(
+        ty,
+        MYSQL_TYPE_TINY
+            | MYSQL_TYPE_SHORT
+            | MYSQL_TYPE_INT24
+            | MYSQL_TYPE_LONG
+            | MYSQL_TYPE_LONGLONG
+            | MYSQL_TYPE_FLOAT
+            | MYSQL_TYPE_DOUBLE
+            | MYSQL_TYPE_DECIMAL
+            | MYSQL_TYPE_NEWDECIMAL
+    );
+    if numeric && flags.contains(ColumnFlags::UNSIGNED_FLAG) {
+        format!("{name} unsigned")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn mysql_value_to_cell(v: Value, col: Option<&Column>) -> CellValue {
     match v {
         Value::NULL => CellValue::Null,
         Value::Int(i) => CellValue::Int(i),
         Value::UInt(u) => CellValue::Uint(u),
         Value::Float(f) => CellValue::Float(f64::from(f)),
         Value::Double(d) => CellValue::Float(d),
-        Value::Bytes(b) => match String::from_utf8(b) {
-            Ok(s) => CellValue::Text(s),
-            Err(e) => CellValue::Bytes(e.into_bytes()),
-        },
+        Value::Bytes(b) => {
+            if let Some(c) = col {
+                match c.column_type() {
+                    ColumnType::MYSQL_TYPE_BIT => {
+                        if !b.is_empty() && b.len() <= 8 {
+                            let val = b.iter().fold(0u64, |acc, &byte| (acc << 8) | u64::from(byte));
+                            return CellValue::Uint(val);
+                        }
+                        return CellValue::Bytes(b);
+                    }
+                    ColumnType::MYSQL_TYPE_JSON => {
+                        return match String::from_utf8(b) {
+                            Ok(s) => CellValue::Json(s),
+                            Err(e) => CellValue::Bytes(e.into_bytes()),
+                        };
+                    }
+                    ColumnType::MYSQL_TYPE_GEOMETRY => return CellValue::Bytes(b),
+                    _ if c.character_set() == 63 => return CellValue::Bytes(b),
+                    _ => {}
+                }
+            }
+            match String::from_utf8(b) {
+                Ok(s) => CellValue::Text(s),
+                Err(e) => CellValue::Bytes(e.into_bytes()),
+            }
+        }
         Value::Date(y, m, d, hh, mm, ss, us) => {
             if hh == 0 && mm == 0 && ss == 0 && us == 0 {
                 CellValue::Text(format!("{y:04}-{m:02}-{d:02}"))
@@ -179,6 +255,15 @@ fn mysql_value_to_cell(v: Value) -> CellValue {
             }
         }
     }
+}
+
+fn mysql_row_to_cells(row: mysql_async::Row) -> Vec<CellValue> {
+    let cols = row.columns();
+    row.unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, val)| mysql_value_to_cell(val, cols.get(idx)))
+        .collect()
 }
 
 fn split_mysql_statements(sql: &str) -> Vec<String> {
@@ -610,7 +695,9 @@ impl Session for MySqlSession {
                         nullable: col_meta.map(|m| m.nullable).unwrap_or(true),
                         data_type: col_meta
                             .map(|m| m.data_type.clone())
-                            .unwrap_or_else(|| format!("{:?}", c.column_type())),
+                            .unwrap_or_else(|| {
+                                mysql_sql_type(c.column_type(), c.flags(), c.character_set())
+                            }),
                         comment: col_meta.and_then(|m| m.comment.clone()),
                         name,
                     }
@@ -632,10 +719,7 @@ impl Session for MySqlSession {
             Vec::new()
         };
 
-        let rows = raw_rows
-            .into_iter()
-            .map(|r| r.unwrap().into_iter().map(mysql_value_to_cell).collect())
-            .collect();
+        let rows = raw_rows.into_iter().map(mysql_row_to_cells).collect();
 
         Ok(PageResult {
             columns,
@@ -675,37 +759,54 @@ impl Session for MySqlSession {
 
         for stmt in statements {
             let start = Instant::now();
-            let raw_rows: Vec<mysql_async::Row> = guard.conn_mut().query(&stmt).await?;
-            let affected = guard.conn_mut().affected_rows();
-            if !raw_rows.is_empty() {
-                let columns: Vec<ResultColumn> = raw_rows[0]
+            let mut query_res = guard.conn_mut().query_iter(&stmt).await?;
+            let mut produced_any = false;
+            while !query_res.is_empty() {
+                produced_any = true;
+                let columns: Vec<ResultColumn> = query_res
                     .columns_ref()
                     .iter()
                     .map(|c| ResultColumn {
                         name: c.name_str().into_owned(),
-                        data_type: format!("{:?}", c.column_type()),
+                        data_type: mysql_sql_type(c.column_type(), c.flags(), c.character_set()),
                         primary_key: false,
                         foreign_key: false,
                         nullable: true,
                         comment: None,
                     })
                     .collect();
-                let rows: Vec<Vec<CellValue>> = raw_rows
-                    .into_iter()
-                    .map(|r| r.unwrap().into_iter().map(mysql_value_to_cell).collect())
-                    .collect();
-                let count = rows.len() as u64;
-                results.push(QueryResultSet {
-                    statement: stmt,
-                    columns,
-                    rows,
-                    affected_rows: count,
-                    elapsed_ms: start.elapsed().as_millis() as u64,
-                    message: format!("{count} row(s) returned"),
-                    editable_table: None,
-                    editable_schema: None,
-                });
-            } else {
+                let raw_rows: Vec<mysql_async::Row> = query_res.collect().await?;
+                let affected = query_res.affected_rows();
+                let elapsed_ms = start.elapsed().as_millis() as u64;
+                if !columns.is_empty() {
+                    let rows: Vec<Vec<CellValue>> =
+                        raw_rows.into_iter().map(mysql_row_to_cells).collect();
+                    let count = rows.len() as u64;
+                    results.push(QueryResultSet {
+                        statement: stmt.clone(),
+                        columns,
+                        rows,
+                        affected_rows: count,
+                        elapsed_ms,
+                        message: format!("{count} row(s) returned"),
+                        editable_table: None,
+                        editable_schema: None,
+                    });
+                } else {
+                    results.push(QueryResultSet {
+                        statement: stmt.clone(),
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                        affected_rows: affected,
+                        elapsed_ms,
+                        message: format!("{affected} row(s) affected"),
+                        editable_table: None,
+                        editable_schema: None,
+                    });
+                }
+            }
+            if !produced_any {
+                let affected = guard.conn_mut().affected_rows();
                 results.push(QueryResultSet {
                     statement: stmt,
                     columns: Vec::new(),
@@ -791,7 +892,7 @@ impl Session for MySqlSession {
             .map(|r| {
                 r.unwrap()
                     .into_iter()
-                    .map(|v| mysql_value_to_cell(v).display_text())
+                    .map(|v| mysql_value_to_cell(v, None).display_text())
                     .collect::<Vec<_>>()
                     .join(" | ")
             })
