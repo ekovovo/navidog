@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: ["main", "refactor/nsh"]
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
   pull_request:
+    paths-ignore:
+      - "**.md"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

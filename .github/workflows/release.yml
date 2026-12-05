@@ -2,8 +2,10 @@ name: Release & Nightly
 
 on:
   push:
-    branches: ["main", "refactor/nsh"]
+    branches: ["main"]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+    paths-ignore:
+      - "**.md"
   # schedule:
   #   - cron: "0 18 * * *"
   workflow_dispatch:
