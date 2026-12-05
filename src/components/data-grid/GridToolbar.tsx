@@ -11,6 +11,8 @@ export interface GridToolbarProps {
   columnCount: number;
   columns: ResultColumn[];
   selection: DataTableSelection | null;
+  singleSelectedRow: number | null;
+  rowDetailActive: boolean;
   editingCell: { row: number; col: number } | null;
   editable: boolean;
   canInspect: boolean;
@@ -18,6 +20,7 @@ export interface GridToolbarProps {
   onSetNull: (row: number, col: number) => void;
   onCancelEdit: () => void;
   onInspect: (row: number, col: number) => void;
+  onOpenRowDetails: (row: number) => void;
   onPaste: () => void;
   onCopy: (format: CopyFormat) => void;
 }
@@ -75,6 +78,19 @@ export function GridToolbar(props: GridToolbarProps) {
             onPress={() => {
               if (props.selection?.row != null && props.selection.column != null) {
                 props.onInspect(props.selection.row, props.selection.column);
+              }
+            }}
+          />
+        </If>
+        <If when={props.singleSelectedRow !== null}>
+          <Button
+            size="xs"
+            variant={props.rowDetailActive ? "secondary" : "ghost"}
+            icon="file-text"
+            label={t("grid.row_details")}
+            onPress={() => {
+              if (props.singleSelectedRow !== null) {
+                props.onOpenRowDetails(props.singleSelectedRow);
               }
             }}
           />

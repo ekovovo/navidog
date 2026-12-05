@@ -17,6 +17,7 @@ import {
   type QueryResultSet,
   type RowChange,
 } from "../../lib/native";
+import { getConnectionById } from "../../stores/connections";
 
 interface PendingInsertRow {
   tempId: number;
@@ -278,8 +279,12 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
       <DataGrid
         columns={props.result.columns}
         rows={mergedRows()}
+        originalRows={props.result.rows}
         dialect={props.dialect}
         tableName={editableTable() ?? "query_result"}
+        connectionName={getConnectionById(props.connectionId)?.name ?? null}
+        database={props.database}
+        schema={effectiveSchema()}
         editable={canEdit() && !applying()}
         stagedVisuals={canEdit() ? stagedVisuals() : undefined}
         onCellEdit={canEdit() ? handleCellEdit : undefined}

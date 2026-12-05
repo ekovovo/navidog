@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { DataTableSelection } from "navidog-data-table";
 import {
@@ -23,18 +23,10 @@ import {
   type SortSpec,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
-import {
-  clearRowDetailForTab,
-  connections,
-  inspectorActiveTab,
-  openRowDetail,
-  rowDetailTarget,
-  type RowDetailTarget,
-} from "../../stores/connections";
+import { connections } from "../../stores/connections";
 import { settings } from "../../stores/settings";
 import {
   activeTabId,
-  isInspectorOpen,
   openWorkspaceTab,
   statusInfo,
   updateWorkspaceTab,
@@ -515,93 +507,9 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     hiddenColumns.set(next);
   };
 
-  /**
-   * Returns the row index when the current selection spans exactly one row
-   * (single cell, single-row multi-cell range, or single row selection); null otherwise.
-   */
-  const singleSelectedRowIndex = (): number | null => {
-    const sel = gridSelection();
-    const multi = selectedRows();
-    const rowsLen = mergedRows().length;
-    let idx: number | null = null;
-    if (sel?.range) {
-      if (sel.range.start.row !== sel.range.end.row) return null;
-      idx = sel.range.start.row;
-    } else if (multi.length > 1) {
-      return null;
-    } else if (multi.length === 1) {
-      idx = multi[0];
-    } else if (sel?.row != null) {
-      idx = sel.row;
-    }
-    return idx !== null && idx >= 0 && idx < rowsLen ? idx : null;
-  };
-
-  const buildRowDetail = (rowIdx: number): RowDetailTarget | null => {
-    const cols = pageData()?.columns ?? [];
-    const values = mergedRows()[rowIdx];
-    if (!values || cols.length === 0) return null;
-    const overrides = cellOverrides();
-    const dirtyCols = new Set<number>();
-    for (let c = 0; c < cols.length; c++) {
-      if (overrides.has(`${rowIdx}:${c}`)) dirtyCols.add(c);
-    }
-    const baseRow = pageData()?.rows[rowIdx];
-    const editableRow = canEdit() && !loading() && !deletedBaseRows().has(rowIdx);
-    return {
-      tabId: props.tab.id,
-      tableName: tableName(),
-      connectionName: conn()?.name ?? null,
-      database: props.tab.database ?? conn()?.database ?? null,
-      schema: props.tab.schema ?? null,
-      rowIndex: rowIdx,
-      columns: cols,
-      values,
-      originalValues: baseRow,
-      dirtyColumns: dirtyCols,
-      editable: editableRow,
-      onEditCell: (colIdx, val) => handleCellEdit(rowIdx, colIdx, val),
-    };
-  };
-
-  const rowDetailLinked = signal(false);
-
-  const openCurrentRowDetails = () => {
-    const rowIdx = singleSelectedRowIndex();
-    if (rowIdx === null) return;
-    const detail = buildRowDetail(rowIdx);
-    if (detail) {
-      rowDetailLinked.set(true);
-      openRowDetail(detail);
-    }
-  };
-
-  const isRowDetailActive = () =>
-    isInspectorOpen() &&
-    inspectorActiveTab() === "row" &&
-    rowDetailTarget()?.tabId === props.tab.id;
-
-  // Keep the Inspector Row Details tab live-synced while this tab owns it.
-  effect(() => {
-    if (!rowDetailLinked()) return;
-    const rowIdx = singleSelectedRowIndex();
-    if (rowIdx === null) {
-      rowDetailLinked.set(false);
-      clearRowDetailForTab(props.tab.id);
-      return;
-    }
-    const next = buildRowDetail(rowIdx);
-    if (next) rowDetailTarget.set(next);
-  });
-
-  cleanup(() => {
-    rowDetailLinked.set(false);
-    clearRowDetailForTab(props.tab.id);
-  });
-
   return (
     <View class="flex-1 bg-background" testID="table-viewer">
-      {/* Compact top bar: table identity, row details, columns picker, filter toggle, design table */}
+      {/* Compact top bar: table identity, columns picker, filter toggle, design table, loading state */}
       <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-3 py-1.5">
         <View class="flex-row items-center gap-1.5">
           <Icon name={isView() ? "eye" : "table"} size={14} tone="primary" />
@@ -615,15 +523,6 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         </View>
 
         <View class="flex-row items-center gap-1.5">
-          <If when={singleSelectedRowIndex() !== null}>
-            <Button
-              size="xs"
-              variant={isRowDetailActive() ? "secondary" : "ghost"}
-              icon="file-text"
-              label={t("grid.row_details")}
-              onPress={openCurrentRowDetails}
-            />
-          </If>
           <If when={allColumns().length > 0}>
             <Popover
               align="end"
@@ -752,8 +651,12 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       <DataGrid
         columns={pageData()?.columns ?? []}
         rows={mergedRows()}
+        originalRows={pageData()?.rows}
         dialect={conn()?.dialect}
         tableName={tableName()}
+        connectionName={conn()?.name ?? null}
+        database={props.tab.database ?? conn()?.database ?? null}
+        schema={props.tab.schema ?? null}
         sorts={sorts()}
         onSortsChange={(next) => {
           page.set(1);

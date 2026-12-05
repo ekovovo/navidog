@@ -1,4 +1,4 @@
-import { Clipboard, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
 import { Input as BaseInput } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
@@ -17,7 +17,17 @@ import {
   type ResultColumn,
   type SortSpec,
 } from "../../lib/native";
+import {
+  clearRowDetailForTab,
+  inspectorActiveTab,
+  isRowDetailOwner,
+  openRowDetail,
+  rowDetailTarget,
+  updateRowDetailIfOwner,
+  type RowDetailTarget,
+} from "../../stores/connections";
 import { settings } from "../../stores/settings";
+import { isInspectorOpen } from "../../stores/workspace";
 import { LoadingOverlay } from "../Badge";
 import { Icon } from "../Icon";
 import { showColumnHeaderContextMenu, showGridContextMenu } from "./gridContextMenu";
@@ -41,6 +51,11 @@ export interface DataGridProps {
   rows: CellValue[][];
   dialect?: Dialect;
   tableName?: string;
+  connectionName?: string | null;
+  database?: string | null;
+  schema?: string | null;
+  /** Optional unedited base rows so Row Details preserves original column types while editing. */
+  originalRows?: CellValue[][];
   sorts?: SortSpec[];
   onSortsChange?: (next: SortSpec[]) => void;
   editable?: boolean;
@@ -61,12 +76,15 @@ export interface DataGridProps {
   class?: string;
 }
 
+let nextGridScopeSeq = 1;
+
 /**
  * Database DataGrid over the custom Rust `navidog-data-table` extension.
  * Renders the inline field editor on `DataTable`'s floating overlay layer above `hit_layer`,
  * so single-clicks inside the active editor move the caret naturally instead of exiting edit mode.
  */
 export function DataGrid(props: DataGridProps) {
+  const scopeId = `grid-${nextGridScopeSeq++}`;
   let tableRef: DataTableRef | undefined;
   const selection = signal<DataTableSelection | null>(null);
   const multiRows = signal<number[]>([]);
@@ -345,6 +363,91 @@ export function DataGrid(props: DataGridProps) {
     return ed ? { row: ed.row, column: ed.col } : null;
   };
 
+  /**
+   * Returns the row index when the current selection spans exactly one row
+   * (single cell, single-row multi-cell range, or single row selection); null otherwise.
+   */
+  const singleSelectedRowIndex = (): number | null => {
+    const sel = selection();
+    const multi = multiRows();
+    const rowsLen = props.rows.length;
+    let idx: number | null = null;
+    if (sel?.range) {
+      if (sel.range.start.row !== sel.range.end.row) return null;
+      idx = sel.range.start.row;
+    } else if (multi.length > 1) {
+      return null;
+    } else if (multi.length === 1) {
+      idx = multi[0];
+    } else if (sel?.row != null) {
+      idx = sel.row;
+    }
+    return idx !== null && idx >= 0 && idx < rowsLen ? idx : null;
+  };
+
+  const buildRowDetail = (rowIdx: number): RowDetailTarget | null => {
+    const values = props.rows[rowIdx];
+    if (!values || props.columns.length === 0) return null;
+    const dirtyCols = new Set<number>();
+    const dirtyCells = props.stagedVisuals?.dirtyCells;
+    if (dirtyCells) {
+      for (let c = 0; c < props.columns.length; c++) {
+        if (dirtyCells.has(`${rowIdx}:${c}`)) dirtyCols.add(c);
+      }
+    }
+    const deleted = props.stagedVisuals?.deletedRows.has(rowIdx) ?? false;
+    return {
+      tabId: scopeId,
+      tableName: props.tableName ?? t("grid.row_details"),
+      connectionName: props.connectionName ?? null,
+      database: props.database ?? null,
+      schema: props.schema ?? null,
+      rowIndex: rowIdx,
+      columns: props.columns,
+      values,
+      originalValues: props.originalRows?.[rowIdx],
+      dirtyColumns: dirtyCols,
+      editable: Boolean(props.editable && props.onCellEdit) && !deleted,
+      onEditCell: (colIdx, val) => props.onCellEdit?.(rowIdx, colIdx, val),
+    };
+  };
+
+  const rowDetailLinked = signal(false);
+
+  const openRowDetailsForRow = (rowIdx: number) => {
+    const detail = buildRowDetail(rowIdx);
+    if (!detail) return;
+    rowDetailLinked.set(true);
+    openRowDetail(detail);
+  };
+
+  const isRowDetailActive = () =>
+    isInspectorOpen() &&
+    inspectorActiveTab() === "row" &&
+    rowDetailTarget()?.tabId === scopeId;
+
+  // Keep the Inspector Row Details tab live-synced while this grid owns it.
+  effect(() => {
+    if (!rowDetailLinked()) return;
+    if (!isRowDetailOwner(scopeId)) {
+      rowDetailLinked.set(false);
+      return;
+    }
+    const rowIdx = singleSelectedRowIndex();
+    if (rowIdx === null) {
+      rowDetailLinked.set(false);
+      clearRowDetailForTab(scopeId);
+      return;
+    }
+    const next = buildRowDetail(rowIdx);
+    if (next) updateRowDetailIfOwner(next);
+  });
+
+  cleanup(() => {
+    rowDetailLinked.set(false);
+    clearRowDetailForTab(scopeId);
+  });
+
   return (
     <View class={`flex-1 bg-background ${props.class ?? ""}`}>
       <GridToolbar
@@ -352,6 +455,8 @@ export function DataGrid(props: DataGridProps) {
         columnCount={displayColumns().length}
         columns={displayColumns().map((d) => d.col)}
         selection={selection()}
+        singleSelectedRow={singleSelectedRowIndex()}
+        rowDetailActive={isRowDetailActive()}
         editingCell={editingCell()}
         editable={Boolean(props.editable)}
         canInspect={Boolean(props.onInspectCell)}
@@ -359,6 +464,7 @@ export function DataGrid(props: DataGridProps) {
         onSetNull={setCellNull}
         onCancelEdit={cancelEditing}
         onInspect={(r, c) => props.onInspectCell?.(r, origColIndex(c))}
+        onOpenRowDetails={openRowDetailsForRow}
         onPaste={() => void pasteMatrixFromClipboard()}
         onCopy={copySelection}
       />

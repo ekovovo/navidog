@@ -141,15 +141,27 @@ export interface RowDetailTarget {
 export const inspectorTarget = signal<InspectorTarget | null>(null);
 export const inspectorActiveTab = signal<InspectorTabId>("general");
 export const rowDetailTarget = signal<RowDetailTarget | null>(null);
+let activeRowDetailOwner: string | null = null;
 
 export function openRowDetail(detail: RowDetailTarget): void {
+  activeRowDetailOwner = detail.tabId;
   rowDetailTarget.set(detail);
   inspectorActiveTab.set("row");
   openInspector();
 }
 
+export function isRowDetailOwner(tabId: string): boolean {
+  return activeRowDetailOwner === tabId;
+}
+
+export function updateRowDetailIfOwner(detail: RowDetailTarget): void {
+  if (activeRowDetailOwner !== detail.tabId) return;
+  rowDetailTarget.set(detail);
+}
+
 export function clearRowDetailForTab(tabId: string): void {
-  if (rowDetailTarget()?.tabId === tabId) {
+  if (activeRowDetailOwner === tabId) {
+    activeRowDetailOwner = null;
     rowDetailTarget.set(null);
     if (inspectorActiveTab() === "row") inspectorActiveTab.set("general");
   }
