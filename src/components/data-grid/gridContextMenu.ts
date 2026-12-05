@@ -5,6 +5,73 @@ import { showContextMenu } from "../../lib/contextMenu";
 import { formatCellDisplay, type CellValue } from "../../lib/native";
 import type { CopyFormat } from "./gridUtils";
 
+export interface ColumnHeaderMenuParams {
+  x: number;
+  y: number;
+  columnName: string;
+  showType: boolean;
+  showComment: boolean;
+  frozen: boolean;
+  anyFrozen: boolean;
+  canHide: boolean;
+  atDefaultOrder: boolean;
+  onSelectColumn: () => void;
+  onCopyFieldName: () => void;
+  onToggleShowType: () => void;
+  onToggleShowComment: () => void;
+  onHideColumn: () => void;
+  onFreezeThrough: () => void;
+  onFreezeColumn: () => void;
+  onUnfreezeAll: () => void;
+  onRestoreOrder: () => void;
+}
+
+/** Shows the GPUI-aligned right-click context menu for DataGrid column headers. */
+export function showColumnHeaderContextMenu(p: ColumnHeaderMenuParams): void {
+  showContextMenu(
+    [
+      { label: t("grid.select_column"), onSelect: p.onSelectColumn },
+      { label: t("grid.copy_field_name"), onSelect: p.onCopyFieldName },
+      {
+        label: t("grid.show_type"),
+        checked: p.showType,
+        onSelect: p.onToggleShowType,
+      },
+      {
+        label: t("grid.show_comment"),
+        checked: p.showComment,
+        onSelect: p.onToggleShowComment,
+      },
+      { type: "separator" },
+      {
+        label: t("grid.hide_column"),
+        disabled: !p.canHide,
+        onSelect: p.onHideColumn,
+      },
+      {
+        label: t("grid.freeze_through"),
+        onSelect: p.onFreezeThrough,
+      },
+      {
+        label: t("grid.freeze_column"),
+        disabled: p.frozen,
+        onSelect: p.onFreezeColumn,
+      },
+      {
+        label: t("grid.unfreeze_all"),
+        disabled: !p.anyFrozen,
+        onSelect: p.onUnfreezeAll,
+      },
+      {
+        label: t("grid.restore_order"),
+        disabled: p.atDefaultOrder,
+        onSelect: p.onRestoreOrder,
+      },
+    ],
+    { x: p.x, y: p.y },
+  );
+}
+
 export interface GridContextMenuParams {
   ev: DataTableContextMenu;
   rows: CellValue[][];

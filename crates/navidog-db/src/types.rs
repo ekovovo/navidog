@@ -225,6 +225,8 @@ pub struct ResultColumn {
     pub primary_key: bool,
     pub foreign_key: bool,
     pub nullable: bool,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

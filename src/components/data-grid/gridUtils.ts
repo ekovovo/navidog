@@ -1,4 +1,55 @@
 import { formatCellDisplay, type CellValue, type ResultColumn, type SortSpec } from "../../lib/native";
+import type { IconName } from "../Icon";
+
+export interface ColumnTypeVisual {
+  kind: "number" | "text" | "time" | "bool" | "binary" | "json" | "other";
+  icon: IconName;
+  /** Tailwind text color class aligned with GPUI `type_tint`. */
+  textClass: string;
+}
+
+/** Classifies a SQL column type into GPUI-aligned icon glyph and semantic tint class. */
+export function classifyColumnType(dataType: string): ColumnTypeVisual {
+  const ty = dataType.toLowerCase();
+  if (!ty) return { kind: "other", icon: "square", textClass: "text-muted-foreground" };
+  if (ty.includes("bool") || ty === "bit" || ty.startsWith("bit(")) {
+    return { kind: "bool", icon: "check", textClass: "text-teal-500" };
+  }
+  if (ty.includes("json")) {
+    return { kind: "json", icon: "braces", textClass: "text-purple-500" };
+  }
+  if (ty.includes("blob") || ty.includes("bytea") || ty.includes("binary") || ty.includes("varbinary")) {
+    return { kind: "binary", icon: "binary", textClass: "text-yellow-500" };
+  }
+  if (ty.includes("date") || ty.includes("time") || ty.includes("year") || ty.includes("interval")) {
+    return { kind: "time", icon: "calendar", textClass: "text-amber-500" };
+  }
+  if (
+    ty.includes("int") ||
+    ty.includes("num") ||
+    ty.includes("dec") ||
+    ty.includes("float") ||
+    ty.includes("double") ||
+    ty.includes("real") ||
+    ty.includes("serial") ||
+    ty.includes("money")
+  ) {
+    return { kind: "number", icon: "hash", textClass: "text-blue-500" };
+  }
+  if (
+    ty.includes("char") ||
+    ty.includes("text") ||
+    ty.includes("uuid") ||
+    ty.includes("enum") ||
+    ty.includes("set") ||
+    ty.includes("clob") ||
+    ty.includes("xml") ||
+    ty.includes("citext")
+  ) {
+    return { kind: "text", icon: "type", textClass: "text-emerald-500" };
+  }
+  return { kind: "other", icon: "square", textClass: "text-muted-foreground" };
+}
 
 export interface StagedRowVisuals {
   /** Data row indices marked for deletion. */

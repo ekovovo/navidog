@@ -817,15 +817,21 @@ impl NavidogDb {
                                 .describe_table(db_for_log.as_deref(), schema.as_deref(), &table)
                                 .await
                             {
-                                let pk_names: std::collections::HashSet<String> = meta
-                                    .columns
-                                    .iter()
-                                    .filter(|c| c.primary_key)
-                                    .map(|c| c.name.to_ascii_lowercase())
-                                    .collect();
                                 for col in &mut r.columns {
-                                    if pk_names.contains(&col.name.to_ascii_lowercase()) {
-                                        col.primary_key = true;
+                                    if let Some(cm) = meta
+                                        .columns
+                                        .iter()
+                                        .find(|c| c.name.eq_ignore_ascii_case(&col.name))
+                                    {
+                                        if cm.primary_key {
+                                            col.primary_key = true;
+                                        }
+                                        if col.data_type.is_empty() {
+                                            col.data_type = cm.data_type.clone();
+                                        }
+                                        if col.comment.is_none() {
+                                            col.comment = cm.comment.clone();
+                                        }
                                     }
                                 }
                             }

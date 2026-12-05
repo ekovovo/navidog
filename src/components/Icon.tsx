@@ -1,9 +1,13 @@
 import { Icon as SetIcon } from "nsh-icon";
 import {
+  ALargeSmall,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Binary,
+  Braces,
+  Calendar,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,6 +16,7 @@ import {
   CircleCheck,
   Clock,
   Code,
+  Columns3,
   Command,
   Copy,
   Database,
@@ -19,10 +24,12 @@ import {
   Ellipsis,
   Eye,
   FileCode,
+  FileText,
   Folder,
   Funnel,
   Globe,
   HardDrive,
+  Hash,
   Info,
   Key,
   Layers,
@@ -117,6 +124,13 @@ export type IconName =
   | "globe"
   | "palette"
   | "wrap-text"
+  | "hash"
+  | "type"
+  | "calendar"
+  | "binary"
+  | "braces"
+  | "columns"
+  | "file-text"
   | "mysql"
   | "postgres"
   | "sqlite";
@@ -178,6 +192,13 @@ const LUCIDE_MAP: Record<IconName, string> = {
   globe: Globe,
   palette: Palette,
   "wrap-text": WrapText,
+  hash: Hash,
+  type: ALargeSmall,
+  calendar: Calendar,
+  binary: Binary,
+  braces: Braces,
+  columns: Columns3,
+  "file-text": FileText,
   // Distinct database engine glyphs drawn from Lucide
   mysql: Database,
   postgres: Server,
@@ -215,19 +236,23 @@ export interface IconProps {
 
 /**
  * Vector icon backed by `nsh-icon` + `nsh-icon-lucide`.
- * Tints via theme tokens (`text-*`) or an explicit `color` override.
+ * Tints via theme tokens (`tone`, `color`, or a `text-*` class override).
  */
 export function Icon(props: IconProps) {
   const iconSrc = () => LUCIDE_MAP[props.name] ?? Database;
-  const toneClass = () =>
-    props.color ? "text-white" : TONE_CLASS[props.tone ?? "foreground"];
+  const classes = () => {
+    const extra = props.class ?? "";
+    if (props.color) return `text-[${props.color}] ${extra}`.trim();
+    if (!props.tone && /\btext-/.test(extra)) return extra;
+    return `${TONE_CLASS[props.tone ?? "foreground"]} ${extra}`.trim();
+  };
   return (
     <SetIcon
       icon={iconSrc()}
       size={props.size ?? 15}
       strokeWidth={props.strokeWidth ?? 1.85}
       label={props.label}
-      class={`${toneClass()} ${props.class ?? ""}`}
+      class={classes()}
     />
   );
 }

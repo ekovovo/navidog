@@ -316,6 +316,18 @@ grid:
   add_row: Add Row
   delete_rows: Delete Selected
   set_null: Set NULL
+  select_column: Select Column
+  copy_field_name: Copy Field Name
+  show_type: Show Field Type
+  show_comment: Show Field Comment
+  hide_column: Hide Column
+  freeze_through: Freeze Up to Here
+  freeze_column: Freeze Column
+  unfreeze_all: Unfreeze All
+  restore_order: Restore Default Columns
+  columns_picker: Columns
+  show_all_columns: Show All
+  row_details: Row Details
   copy_tsv: Copy as TSV
   copy_csv: Copy as CSV
   copy_json: Copy as JSON

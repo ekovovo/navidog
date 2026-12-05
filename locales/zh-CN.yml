@@ -316,6 +316,18 @@ grid:
   add_row: 新增行
   delete_rows: 删除选中行
   set_null: 设为 NULL
+  select_column: 选择列
+  copy_field_name: 复制字段名
+  show_type: 显示字段类型
+  show_comment: 显示字段注释
+  hide_column: 隐藏列
+  freeze_through: 冻结至此列
+  freeze_column: 冻结此列
+  unfreeze_all: 取消全部冻结
+  restore_order: 恢复默认列顺序
+  columns_picker: 显示列
+  show_all_columns: 全部显示
+  row_details: 行详情
   copy_tsv: 复制为 TSV
   copy_csv: 复制为 CSV
   copy_json: 复制为 JSON

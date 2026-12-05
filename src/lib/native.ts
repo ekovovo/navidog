@@ -236,6 +236,7 @@ export interface ResultColumn {
   primaryKey: boolean;
   foreignKey: boolean;
   nullable: boolean;
+  comment?: string | null;
 }
 
 export interface PageResult {

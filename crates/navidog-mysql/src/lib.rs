@@ -611,6 +611,7 @@ impl Session for MySqlSession {
                         data_type: col_meta
                             .map(|m| m.data_type.clone())
                             .unwrap_or_else(|| format!("{:?}", c.column_type())),
+                        comment: col_meta.and_then(|m| m.comment.clone()),
                         name,
                     }
                 })
@@ -624,6 +625,7 @@ impl Session for MySqlSession {
                     primary_key: c.primary_key,
                     foreign_key: fk_cols.contains(&c.name),
                     nullable: c.nullable,
+                    comment: c.comment.clone(),
                 })
                 .collect()
         } else {
@@ -685,6 +687,7 @@ impl Session for MySqlSession {
                         primary_key: false,
                         foreign_key: false,
                         nullable: true,
+                        comment: None,
                     })
                     .collect();
                 let rows: Vec<Vec<CellValue>> = raw_rows

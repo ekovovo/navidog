@@ -428,6 +428,7 @@ impl Session for SqliteSession {
                         data_type: col_meta
                             .map(|c| c.data_type.clone())
                             .unwrap_or_default(),
+                        comment: col_meta.and_then(|c| c.comment.clone()),
                         name,
                     }
                 })
@@ -495,6 +496,7 @@ impl Session for SqliteSession {
                             primary_key: false,
                             foreign_key: false,
                             nullable: true,
+                            comment: None,
                         })
                         .collect();
                     let mut rows = Vec::new();
