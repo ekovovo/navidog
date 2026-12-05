@@ -1,13 +1,15 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { DataTableSelection } from "navidog-data-table";
 import {
   Badge,
   Button,
+  Checkbox,
   DataGrid,
   Icon,
   IconButton,
   LoadingIndicator,
+  Popover,
   type StagedRowVisuals,
 } from "../../components";
 import {
@@ -92,6 +94,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
   // Selection & dialogs
   const gridSelection = signal<DataTableSelection | null>(null);
   const selectedRows = signal<number[]>([]);
+  const hiddenColumns = signal<Set<string>>(new Set());
   const previewOpen = signal(false);
   const previewSqlLines = signal<string[]>([]);
   const applying = signal(false);
@@ -486,9 +489,27 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     return `SELECT * FROM ${qualified}${where} LIMIT ${offset}, ${pageSize()}`;
   };
 
+  const allColumns = () => pageData()?.columns ?? [];
+  const visibleColumnCount = () => {
+    const cols = allColumns();
+    const hidden = hiddenColumns();
+    return cols.filter((c) => !hidden.has(c.name)).length;
+  };
+  const toggleColumnVisibility = (colName: string, show: boolean) => {
+    const next = new Set(hiddenColumns());
+    if (show) {
+      next.delete(colName);
+    } else {
+      // Keep at least one column visible.
+      if (visibleColumnCount() <= 1) return;
+      next.add(colName);
+    }
+    hiddenColumns.set(next);
+  };
+
   return (
     <View class="flex-1 bg-background" testID="table-viewer">
-      {/* Compact top bar: table identity, filter toggle, design table, loading state */}
+      {/* Compact top bar: table identity, columns picker, filter toggle, design table, loading state */}
       <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-3 py-1.5">
         <View class="flex-row items-center gap-1.5">
           <Icon name={isView() ? "eye" : "table"} size={14} tone="primary" />
@@ -502,6 +523,63 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         </View>
 
         <View class="flex-row items-center gap-1.5">
+          <If when={allColumns().length > 0}>
+            <Popover
+              align="end"
+              class="w-60 p-2"
+              trigger={
+                <Button
+                  size="xs"
+                  variant={hiddenColumns().size > 0 ? "secondary" : "ghost"}
+                  icon="columns"
+                  label={
+                    hiddenColumns().size > 0
+                      ? `${t("grid.columns_picker")} (${visibleColumnCount()}/${allColumns().length})`
+                      : t("grid.columns_picker")
+                  }
+                  onPress={() => {}}
+                />
+              }
+            >
+              <View class="gap-1.5">
+                <View class="flex-row items-center justify-between border-b border-hairline pb-1.5">
+                  <Text class="text-xs font-semibold text-foreground">
+                    {t("grid.columns_picker")}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    label={t("grid.show_all_columns")}
+                    disabled={hiddenColumns().size === 0}
+                    onPress={() => hiddenColumns.set(new Set())}
+                  />
+                </View>
+                <Scroll class="max-h-64">
+                  <View class="gap-1 py-0.5">
+                    <Each of={allColumns()} key={(c) => c.name}>
+                      {(col) => {
+                        const visible = () => !hiddenColumns().has(col().name);
+                        return (
+                          <View class="flex-row items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-accent/50">
+                            <Checkbox
+                              checked={visible()}
+                              disabled={visible() && visibleColumnCount() <= 1}
+                              label={col().name}
+                              onChange={(checked) => toggleColumnVisibility(col().name, checked)}
+                              class="min-w-0 flex-1"
+                            />
+                            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                              {col().dataType}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </Scroll>
+              </View>
+            </Popover>
+          </If>
           <Button
             size="xs"
             variant={wizardOpen() ? "secondary" : "ghost"}
@@ -580,6 +658,8 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
           page.set(1);
           sorts.set(next);
         }}
+        hiddenColumns={hiddenColumns()}
+        onHiddenColumnsChange={(next) => hiddenColumns.set(next)}
         editable={canEdit() && !loading()}
         stagedVisuals={stagedVisuals()}
         loading={false}
