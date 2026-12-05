@@ -368,6 +368,16 @@ query:
 designer:
   table_title_new: New Table
   table_title_edit: "Design: %{name}"
+  view_title_new: New View
+  view_title_edit: "Design View: %{name}"
+  function_title_new: New Function
+  function_title_edit: "Design Function: %{name}"
+  procedure_title_new: New Procedure
+  procedure_title_edit: "Design Procedure: %{name}"
+  trigger_title_new: New Trigger
+  trigger_title_edit: "Design Trigger: %{name}"
+  event_title_new: New Event
+  event_title_edit: "Design Event: %{name}"
   tab_columns: Columns
   tab_indexes: Indexes
   tab_foreign_keys: Foreign Keys

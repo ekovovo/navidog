@@ -368,6 +368,16 @@ query:
 designer:
   table_title_new: 新建表
   table_title_edit: "设计表：%{name}"
+  view_title_new: 新建视图
+  view_title_edit: "设计视图：%{name}"
+  function_title_new: 新建函数
+  function_title_edit: "设计函数：%{name}"
+  procedure_title_new: 新建存储过程
+  procedure_title_edit: "设计存储过程：%{name}"
+  trigger_title_new: 新建触发器
+  trigger_title_edit: "设计触发器：%{name}"
+  event_title_new: 新建事件
+  event_title_edit: "设计事件：%{name}"
   tab_columns: 字段
   tab_indexes: 索引
   tab_foreign_keys: 外键

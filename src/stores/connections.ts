@@ -502,6 +502,34 @@ export function openObjectListTab(
   focusObjectsTab(kind);
 }
 
+function designerTitle(objectKind: ObjectKind, objectName?: string | null): string {
+  const isNew = !objectName;
+  switch (objectKind) {
+    case "view":
+      return isNew ? t("designer.view_title_new") : t("designer.view_title_edit", { name: objectName });
+    case "function":
+      return isNew
+        ? t("designer.function_title_new")
+        : t("designer.function_title_edit", { name: objectName });
+    case "procedure":
+      return isNew
+        ? t("designer.procedure_title_new")
+        : t("designer.procedure_title_edit", { name: objectName });
+    case "trigger":
+      return isNew
+        ? t("designer.trigger_title_new")
+        : t("designer.trigger_title_edit", { name: objectName });
+    case "event":
+      return isNew
+        ? t("designer.event_title_new")
+        : t("designer.event_title_edit", { name: objectName });
+    default:
+      return isNew
+        ? t("designer.table_title_new")
+        : t("designer.table_title_edit", { name: objectName });
+  }
+}
+
 export function openDesignerTab(
   connectionId: string,
   objectKind: ObjectKind,
@@ -509,13 +537,10 @@ export function openDesignerTab(
   database?: string | null,
   schema?: string | null,
 ): void {
-  const isNew = !objectName;
   openWorkspaceTab({
     id: `designer:${connectionId}:${database ?? ""}:${schema ?? ""}:${objectKind}:${objectName ?? "new-" + Date.now()}`,
     kind: objectKind === "table" ? "table-designer" : "object-designer",
-    title: isNew
-      ? t("designer.table_title_new")
-      : t("designer.table_title_edit", { name: objectName }),
+    title: designerTitle(objectKind, objectName),
     connectionId,
     database: database ?? undefined,
     schema: schema ?? undefined,
