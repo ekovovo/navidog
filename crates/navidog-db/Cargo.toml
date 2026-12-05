@@ -8,7 +8,8 @@ publish = false
 anyhow.workspace = true
 async-trait = "0.1"
 navidog-core = { path = "../navidog-core" }
-russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
+# ponytail: omitting `rsa` feature avoids `rsa 0.10.0` vs `quickjs-jit-stdlib`'s `rsa/sha2` rc conflict; Ed25519/ECDSA SSH keys work via `ring`.
+russh = { version = "0.65.4", default-features = false, features = ["flate2", "ring"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

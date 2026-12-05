@@ -39,7 +39,12 @@ import {
 } from "../../stores/workspace";
 import { NavidogMark } from "../../theme/Mascot";
 import { CommandPalettes } from "../command-palette/CommandPalettes";
+import { ConnectionDialog, PasswordPromptDialog } from "../connections/ConnectionDialog";
+import { InspectorPanel } from "../inspector/InspectorPanel";
+import { NavigatorTree } from "../navigator/NavigatorTree";
+import { ObjectListView } from "../objects/ObjectListView";
 import { SettingsDialog } from "../settings/SettingsDialog";
+import { loadConnectionStore } from "../../stores/connections";
 
 export interface AppShellSlots {
   renderSidebar?: () => JSX.Element;
@@ -129,6 +134,7 @@ function WelcomeSurface() {
 export function AppShell(props: AppShellSlots) {
   bindSettingsEffects();
   bindDesktopMenu();
+  loadConnectionStore();
 
   void hydrateSettings().then(() => {
     if (settings().autoCheckUpdates) {
@@ -290,31 +296,19 @@ export function AppShell(props: AppShellSlots) {
         }}
         renderPanel={(panel) => {
           if (panel.id === NAVIGATOR_PANEL_ID) {
-            return (
-              props.renderSidebar?.() ?? (
-                <View class="flex-1 bg-sidebar p-3">
-                  <Text class="text-xs text-muted-foreground">{t("navigator.empty_title")}</Text>
-                </View>
-              )
-            );
+            return props.renderSidebar?.() ?? <NavigatorTree />;
           }
           if (panel.id === INSPECTOR_PANEL_ID) {
-            return (
-              props.renderInspector?.() ?? (
-                <View class="flex-1 bg-sidebar p-3">
-                  <Text class="text-xs text-muted-foreground">{t("inspector.empty")}</Text>
-                </View>
-              )
-            );
+            return props.renderInspector?.() ?? <InspectorPanel />;
           }
           const tab = tabsById()[panel.id];
           if (!tab) return <WelcomeSurface />;
+          if (props.renderTabContent) return props.renderTabContent(tab);
+          if (tab.kind === "objects") return <ObjectListView tab={tab} />;
           return (
-            props.renderTabContent?.(tab) ?? (
-              <View class="flex-1 items-center justify-center bg-background">
-                <Text class="text-xs text-muted-foreground">{tab.title}</Text>
-              </View>
-            )
+            <View class="flex-1 items-center justify-center bg-background">
+              <Text class="text-xs text-muted-foreground">{tab.title}</Text>
+            </View>
           );
         }}
       />
@@ -361,6 +355,8 @@ export function AppShell(props: AppShellSlots) {
 
       {/* Global overlays */}
       <SettingsDialog />
+      <ConnectionDialog />
+      <PasswordPromptDialog />
       <CommandPalettes />
       {props.renderOverlays?.()}
     </View>

@@ -1,0 +1,479 @@
+import { signal } from "nsh";
+import { t } from "nsh/i18n";
+import {
+  type ConnectionConfig,
+  type ConnectionGroup,
+  type ConnectionStatusResult,
+  type DatabaseInfo,
+  type Dialect,
+  type ObjectKind,
+  type ObjectSummary,
+  type SchemaInfo,
+  type SqlSnippet,
+  type TableMetadata,
+  nativeApi,
+} from "../lib/native";
+import { quickOpenEntries, type QuickObjectEntry } from "../features/command-palette/CommandPalettes";
+import {
+  closeConnectionDialog,
+  connectionDialogState,
+  openEditConnectionDialog as openEditConnDialog,
+  openWorkspaceTab,
+  statusInfo,
+} from "./workspace";
+
+export const activeConnectionId = signal<string | null>(null);
+export const activeDatabase = signal<string | null>(null);
+export const activeSchema = signal<string | null>(null);
+
+export interface InspectorTarget {
+  connectionId: string;
+  dialect: Dialect;
+  database?: string | null;
+  schema?: string | null;
+  kind: "connection" | "database" | ObjectKind;
+  name: string;
+  summary?: ObjectSummary;
+  metadata?: TableMetadata | null;
+  ddl?: string | null;
+  loading?: boolean;
+}
+
+export interface PasswordPromptState {
+  connectionId: string;
+  connectionName: string;
+  needsSshSecret: boolean;
+  error?: string | null;
+}
+
+export const groups = signal<ConnectionGroup[]>([]);
+export const connections = signal<ConnectionConfig[]>([]);
+export const snippets = signal<SqlSnippet[]>([]);
+export const connectedStatus = signal<Record<string, ConnectionStatusResult>>({});
+export const connectingIds = signal<Record<string, boolean>>({});
+export const databasesByConn = signal<Record<string, DatabaseInfo[]>>({});
+export const schemasByConnDb = signal<Record<string, SchemaInfo[]>>({});
+export const objectsByScope = signal<Record<string, ObjectSummary[]>>({});
+export const inspectorTarget = signal<InspectorTarget | null>(null);
+export const passwordPrompt = signal<PasswordPromptState | null>(null);
+export const connectionError = signal<string | null>(null);
+
+export function scopeKey(
+  connectionId: string,
+  database: string | null | undefined,
+  schema: string | null | undefined,
+  kind: ObjectKind,
+): string {
+  return `${connectionId}::${database ?? ""}::${schema ?? ""}::${kind}`;
+}
+
+export function getConnectionById(id: string | null | undefined): ConnectionConfig | undefined {
+  if (!id) return undefined;
+  return connections().find((c) => c.id === id);
+}
+
+export function createDefaultConnection(dialect: Dialect = "postgres"): ConnectionConfig {
+  const port = dialect === "mysql" || dialect === "mariadb" ? 3306 : dialect === "postgres" ? 5432 : 0;
+  return {
+    id: "",
+    name: "",
+    dialect,
+    groupId: null,
+    color: null,
+    host: dialect === "sqlite" ? "" : "127.0.0.1",
+    port,
+    username: dialect === "postgres" ? "postgres" : dialect === "sqlite" ? "" : "root",
+    database: dialect === "postgres" ? "postgres" : null,
+    sqlitePath: dialect === "sqlite" ? ":memory:" : null,
+    savePassword: true,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: dialect === "mysql" || dialect === "mariadb" ? "utf8mb4" : null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable" },
+    ssh: {
+      enabled: false,
+      host: "",
+      port: 22,
+      username: "",
+      authMethod: "password",
+      privateKeyPath: null,
+      saveSecret: false,
+    },
+    notes: null,
+  };
+}
+
+export function loadConnectionStore(): void {
+  try {
+    const store = nativeApi.loadStore();
+    groups.set(store.groups ?? []);
+    connections.set(store.connections ?? []);
+    snippets.set(store.snippets ?? []);
+    syncQuickOpenEntries();
+  } catch {
+    // Graceful fallback when running in isolated headless tests.
+  }
+}
+
+export function saveConnectionConfig(
+  cfg: ConnectionConfig,
+  dbPassword?: string | null,
+  sshSecret?: string | null,
+): ConnectionConfig {
+  const saved = nativeApi.saveConnection(cfg, dbPassword, sshSecret);
+  loadConnectionStore();
+  return saved;
+}
+
+export function removeConnectionConfig(id: string): void {
+  nativeApi.deleteConnection(id);
+  connectedStatus.update((m) => {
+    const copy = { ...m };
+    delete copy[id];
+    return copy;
+  });
+  if (activeConnectionId() === id) {
+    activeConnectionId.set(null);
+    activeDatabase.set(null);
+    activeSchema.set(null);
+  }
+  loadConnectionStore();
+}
+
+export async function connectToConnection(
+  id: string,
+  dbPassword?: string | null,
+  sshSecret?: string | null,
+): Promise<boolean> {
+  const cfg = getConnectionById(id);
+  if (!cfg) return false;
+
+  // Ask password interactively if user opted out of saving credentials.
+  if (
+    cfg.dialect !== "sqlite" &&
+    !cfg.savePassword &&
+    dbPassword === undefined &&
+    !nativeApi.hasSavedPassword(id)
+  ) {
+    passwordPrompt.set({
+      connectionId: id,
+      connectionName: cfg.name,
+      needsSshSecret: cfg.ssh.enabled && !cfg.ssh.saveSecret,
+      error: null,
+    });
+    return false;
+  }
+
+  connectingIds.update((m) => ({ ...m, [id]: true }));
+  connectionError.set(null);
+  try {
+    const status = await nativeApi.connect(id, dbPassword ?? null, sshSecret ?? null);
+    connectedStatus.update((m) => ({ ...m, [id]: status }));
+    activeConnectionId.set(id);
+    passwordPrompt.set(null);
+    statusInfo.set({
+      connectionLabel: `${cfg.name} · ${status.version}`,
+      connected: true,
+      elapsedMs: status.latencyMs,
+    });
+    await refreshDatabases(id);
+    selectConnectionInspector(cfg);
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    connectionError.set(msg);
+    if (passwordPrompt()?.connectionId === id) {
+      passwordPrompt.update((p) => (p ? { ...p, error: msg } : null));
+    }
+    return false;
+  } finally {
+    connectingIds.update((m) => {
+      const copy = { ...m };
+      delete copy[id];
+      return copy;
+    });
+  }
+}
+
+export function disconnectConnection(id: string): void {
+  try {
+    nativeApi.disconnect(id);
+  } catch {
+    // ignore
+  }
+  connectedStatus.update((m) => {
+    const copy = { ...m };
+    delete copy[id];
+    return copy;
+  });
+  if (activeConnectionId() === id) {
+    activeDatabase.set(null);
+    activeSchema.set(null);
+  }
+}
+
+export async function refreshDatabases(connectionId: string): Promise<void> {
+  const cfg = getConnectionById(connectionId);
+  if (!cfg) return;
+  try {
+    const dbs = await nativeApi.listDatabases(connectionId);
+    databasesByConn.update((m) => ({ ...m, [connectionId]: dbs }));
+    const defaultDb =
+      cfg.database ||
+      (cfg.dialect === "sqlite" ? "main" : dbs[0]?.name ?? null);
+    if (defaultDb) {
+      activeDatabase.set(defaultDb);
+      if (cfg.dialect === "postgres") {
+        const schemas = await nativeApi.listSchemas(connectionId, defaultDb);
+        schemasByConnDb.update((m) => ({
+          ...m,
+          [`${connectionId}::${defaultDb}`]: schemas,
+        }));
+        const defaultSchema = schemas.find((s) => s.name === "public")?.name ?? schemas[0]?.name ?? "public";
+        activeSchema.set(defaultSchema);
+        await refreshAllObjects(connectionId, defaultDb, defaultSchema);
+      } else {
+        activeSchema.set(defaultDb);
+        await refreshAllObjects(connectionId, defaultDb, defaultDb);
+      }
+    }
+  } catch (err) {
+    connectionError.set(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function refreshAllObjects(
+  connectionId: string,
+  database: string | null,
+  schema: string | null,
+): Promise<void> {
+  const cfg = getConnectionById(connectionId);
+  if (!cfg) return;
+  const kinds: ObjectKind[] =
+    cfg.dialect === "sqlite"
+      ? ["table", "view", "trigger"]
+      : cfg.dialect === "postgres"
+        ? ["table", "view", "function", "procedure", "trigger"]
+        : ["table", "view", "function", "procedure", "trigger", "event"];
+
+  await Promise.all(
+    kinds.map(async (kind) => {
+      try {
+        const list = await nativeApi.listObjects(connectionId, kind, database, schema);
+        objectsByScope.update((m) => ({
+          ...m,
+          [scopeKey(connectionId, database, schema, kind)]: list,
+        }));
+      } catch {
+        // Some dialects/privileges restrict events or procedures; skip cleanly.
+      }
+    }),
+  );
+  syncQuickOpenEntries();
+}
+
+export function selectConnectionInspector(cfg: ConnectionConfig): void {
+  inspectorTarget.set({
+    connectionId: cfg.id,
+    dialect: cfg.dialect,
+    database: cfg.database,
+    kind: "connection",
+    name: cfg.name,
+    loading: false,
+  });
+}
+
+export async function inspectObject(
+  connectionId: string,
+  database: string | null | undefined,
+  schema: string | null | undefined,
+  kind: ObjectKind,
+  name: string,
+  summary?: ObjectSummary,
+): Promise<void> {
+  const cfg = getConnectionById(connectionId);
+  if (!cfg) return;
+  inspectorTarget.set({
+    connectionId,
+    dialect: cfg.dialect,
+    database: database ?? null,
+    schema: schema ?? null,
+    kind,
+    name,
+    summary,
+    metadata: null,
+    ddl: null,
+    loading: true,
+  });
+
+  try {
+    const [metadata, ddl] = await Promise.all([
+      kind === "table"
+        ? nativeApi.describeTable(connectionId, name, database, schema)
+        : Promise.resolve(null),
+      nativeApi.objectDdl(connectionId, kind, name, database, schema).catch(() => ""),
+    ]);
+    inspectorTarget.set({
+      connectionId,
+      dialect: cfg.dialect,
+      database: database ?? null,
+      schema: schema ?? null,
+      kind,
+      name,
+      summary,
+      metadata,
+      ddl,
+      loading: false,
+    });
+  } catch {
+    inspectorTarget.update((cur) => (cur ? { ...cur, loading: false } : null));
+  }
+}
+
+export function openTableTab(
+  connectionId: string,
+  table: string,
+  database?: string | null,
+  schema?: string | null,
+): void {
+  openWorkspaceTab({
+    id: `table:${connectionId}:${database ?? ""}:${schema ?? ""}:${table}`,
+    kind: "table",
+    title: table,
+    connectionId,
+    database: database ?? undefined,
+    schema: schema ?? undefined,
+    objectName: table,
+    objectKind: "table",
+  });
+}
+
+export function openObjectListTab(
+  connectionId: string,
+  database?: string | null,
+  schema?: string | null,
+  kind: ObjectKind = "table",
+): void {
+  const label = schema || database || getConnectionById(connectionId)?.name || t("navigator.cat_tables");
+  openWorkspaceTab({
+    id: `objects:${connectionId}:${database ?? ""}:${schema ?? ""}`,
+    kind: "objects",
+    title: `${label}`,
+    connectionId,
+    database: database ?? undefined,
+    schema: schema ?? undefined,
+    objectKind: kind,
+  });
+}
+
+export function openDesignerTab(
+  connectionId: string,
+  objectKind: ObjectKind,
+  objectName?: string | null,
+  database?: string | null,
+  schema?: string | null,
+): void {
+  const isNew = !objectName;
+  openWorkspaceTab({
+    id: `designer:${connectionId}:${database ?? ""}:${schema ?? ""}:${objectKind}:${objectName ?? "new-" + Date.now()}`,
+    kind: objectKind === "table" ? "table-designer" : "object-designer",
+    title: isNew
+      ? t("designer.table_title_new")
+      : t("designer.table_title_edit", { name: objectName }),
+    connectionId,
+    database: database ?? undefined,
+    schema: schema ?? undefined,
+    objectName: objectName ?? undefined,
+    objectKind,
+  });
+}
+
+export function openMaintenanceTab(
+  connectionId: string,
+  table: string,
+  database?: string | null,
+  schema?: string | null,
+): void {
+  openWorkspaceTab({
+    id: `maint:${connectionId}:${database ?? ""}:${schema ?? ""}:${table}`,
+    kind: "maintenance",
+    title: t("maintenance.title", { name: table }),
+    connectionId,
+    database: database ?? undefined,
+    schema: schema ?? undefined,
+    objectName: table,
+    objectKind: "table",
+  });
+}
+
+export function openQueryTabForConnection(
+  connectionId?: string | null,
+  database?: string | null,
+  initialSql?: string,
+): void {
+  const cid = connectionId || activeConnectionId() || connections()[0]?.id || "";
+  const db = database ?? activeDatabase() ?? undefined;
+  const connName = getConnectionById(cid)?.name;
+  openWorkspaceTab({
+    id: `query:${Date.now()}`,
+    kind: "query",
+    title: connName ? `${connName} — ${t("query.untitled")}` : t("query.untitled"),
+    connectionId: cid,
+    database: db,
+    initialSql,
+  });
+}
+
+export function openEditConnectionDialog(connectionId: string): void {
+  openEditConnDialog(connectionId);
+}
+
+export { closeConnectionDialog, connectionDialogState };
+
+/** Synchronizes Cmd+P quick-open items with all loaded connections and objects. */
+export function syncQuickOpenEntries(): void {
+  const entries: QuickObjectEntry[] = [];
+  const allConns = connections();
+  for (const conn of allConns) {
+    entries.push({
+      id: `conn:${conn.id}`,
+      label: `${conn.name} (${conn.dialect})`,
+      group: t("shell.sidebar_title"),
+      keywords: [conn.dialect, conn.host, conn.database ?? ""],
+      onOpen: () => {
+        void connectToConnection(conn.id);
+      },
+    });
+  }
+
+  const scopes = objectsByScope();
+  for (const [key, list] of Object.entries(scopes)) {
+    const [connId, db, sc, kind] = key.split("::") as [string, string, string, ObjectKind];
+    const conn = getConnectionById(connId);
+    const group =
+      kind === "table"
+        ? t("navigator.cat_tables")
+        : kind === "view"
+          ? t("navigator.cat_views")
+          : kind;
+    for (const item of list) {
+      entries.push({
+        id: `obj:${key}:${item.name}`,
+        label: `${item.name}${conn ? ` — ${conn.name}` : ""}`,
+        group,
+        keywords: [conn?.name ?? "", db, sc, kind],
+        onOpen: () => {
+          if (kind === "table" || kind === "view") {
+            openTableTab(connId, item.name, db || null, sc || null);
+          } else {
+            openDesignerTab(connId, kind, item.name, db || null, sc || null);
+          }
+          void inspectObject(connId, db || null, sc || null, kind, item.name, item);
+        },
+      });
+    }
+  }
+
+  quickOpenEntries.set(entries);
+}

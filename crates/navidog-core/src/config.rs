@@ -261,6 +261,10 @@ impl ConfigStore {
         self.write_json("snippets.json", &snippets)
     }
 
+    pub fn clear_history(&self) -> Result<()> {
+        self.write_json::<Vec<SqlHistoryEntry>>("sql_history.json", &Vec::new())
+    }
+
     pub fn load_history(&self) -> Result<Vec<SqlHistoryEntry>> {
         self.read_json("sql_history.json")
     }

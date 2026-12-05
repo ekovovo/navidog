@@ -1,89 +1,941 @@
-//! The app's Rust, an nshm of its own (`nsh.json` `"dependencies"`): what
-//! `App.tsx` imports from `navidog-native`. Their TypeScript declarations are
-//! generated from these types into `.nsh/types/navidog-native.d.ts`.
+//! Native Rust bridge (`navidog-native`) exposing connection config/keyring,
+//! async multi-dialect database sessions, SQL tooling, and schema diffing to TSX.
 
-use nsh_base::theme;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use navidog_core::{
+    ConfigStore, ConnectionConfig, ConnectionGroup, CredentialKind, CredentialStore, Dialect,
+    KeyringStore, SqlHistoryEntry, SqlSnippet, parse_connection_uri,
+};
+use navidog_db::{
+    ConnectSecrets, Driver, MaintenanceAction, ObjectKind, RowChange, Session, TableMetadata,
+    TableReadRequest, build_row_change_sql,
+};
+use navidog_mysql::MySqlDriver;
+use navidog_postgres::PostgresDriver;
+use navidog_schema::{TableDraft, diff_table_draft};
+use navidog_sql::{CompletionCatalog, complete_sql, format_sql, split_statements, statement_at_offset};
+use navidog_sqlite::SqliteDriver;
 use nsh_core::prelude::*;
+use serde::Serialize;
+use uuid::Uuid;
 
-/// What the nshm exports to TSX, imported from `navidog-native`.
 #[native_module("navidog-native")]
 fn native(registry: &mut Registry) {
     registry
-        .register::<Badge>()
-        .module::<Format>()
-        .class::<Counter>();
+        .module::<NavidogConfig>()
+        .module::<NavidogDb>()
+        .module::<NavidogSql>()
+        .module::<NavidogSchema>();
 }
 
-// A component: `<Badge label="…" onPress={…} />`. The function's doc comment
-// is the component's in TS, the fields' its props'.
-/// The props of [`Badge`].
-#[derive(Debug, Clone, PartialEq, Props)]
-pub struct BadgeProps {
-    /// The text.
-    pub label: Prop<SharedString>,
+struct ActiveSession {
+    name: String,
+    dialect: Dialect,
+    session: Arc<dyn Session>,
 }
 
-/// The events of a [`Badge`].
-#[derive(Debug, Clone, PartialEq, Event)]
-pub enum BadgeEvent {
-    /// The badge was pressed.
-    Press,
+fn session_registry() -> &'static RwLock<HashMap<String, ActiveSession>> {
+    static REGISTRY: OnceLock<RwLock<HashMap<String, ActiveSession>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// A pill with a label; pressing it reports `onPress`.
-#[component]
-pub fn Badge(props: BadgeProps, cx: Scope<BadgeEvent>) -> impl IntoElement {
-    view()
-        .px_4()
-        .py_2()
-        .rounded_full()
-        .bg(move || theme().primary)
-        .active(|s| s.bg(move || theme().primary.opacity(0.9)))
-        .on_press(move || cx.emit(BadgeEvent::Press))
-        .child(text(props.label).text_color(move || theme().primary_foreground))
+fn app_data_root() -> PathBuf {
+    data_dir().unwrap_or_else(|| std::env::temp_dir().join("navidog"))
 }
 
-/// Text helpers.
+fn open_credential_store(root: &std::path::Path) -> KeyringStore {
+    KeyringStore::new(root)
+}
+
+fn get_active(connection_id: &str) -> Result<(String, Dialect, Arc<dyn Session>), String> {
+    let map = session_registry()
+        .read()
+        .map_err(|_| "session registry lock poisoned".to_owned())?;
+    map.get(connection_id)
+        .map(|s| (s.name.clone(), s.dialect, Arc::clone(&s.session)))
+        .ok_or_else(|| format!("connection '{connection_id}' is not connected"))
+}
+
+fn get_session(connection_id: &str) -> Result<Arc<dyn Session>, String> {
+    get_active(connection_id).map(|(_, _, s)| s)
+}
+
+fn parse_dialect(raw: &str) -> Result<Dialect, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "mysql" => Ok(Dialect::MySql),
+        "mariadb" => Ok(Dialect::MariaDb),
+        "postgres" | "postgresql" | "pg" => Ok(Dialect::Postgres),
+        "sqlite" | "sqlite3" => Ok(Dialect::Sqlite),
+        other => Err(format!("unknown dialect '{other}'")),
+    }
+}
+
+fn parse_object_kind(raw: &str) -> Result<ObjectKind, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "table" | "tables" => Ok(ObjectKind::Table),
+        "view" | "views" => Ok(ObjectKind::View),
+        "function" | "functions" => Ok(ObjectKind::Function),
+        "procedure" | "procedures" => Ok(ObjectKind::Procedure),
+        "trigger" | "triggers" => Ok(ObjectKind::Trigger),
+        "event" | "events" => Ok(ObjectKind::Event),
+        other => Err(format!("unknown object kind '{other}'")),
+    }
+}
+
+fn parse_maintenance_action(raw: &str) -> Result<MaintenanceAction, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "analyze" => Ok(MaintenanceAction::Analyze),
+        "optimize" => Ok(MaintenanceAction::Optimize),
+        "check" => Ok(MaintenanceAction::Check),
+        "repair" => Ok(MaintenanceAction::Repair),
+        "vacuum" => Ok(MaintenanceAction::Vacuum),
+        "reindex" => Ok(MaintenanceAction::Reindex),
+        "integritycheck" | "integrity_check" => Ok(MaintenanceAction::IntegrityCheck),
+        other => Err(format!("unknown maintenance action '{other}'")),
+    }
+}
+
+async fn open_driver_session(
+    config: &ConnectionConfig,
+    secrets: &ConnectSecrets,
+) -> anyhow::Result<Arc<dyn Session>> {
+    let boxed: Box<dyn Session> = match config.dialect {
+        Dialect::Sqlite => SqliteDriver.connect(config, secrets).await?,
+        Dialect::MySql | Dialect::MariaDb => MySqlDriver.connect(config, secrets).await?,
+        Dialect::Postgres => PostgresDriver.connect(config, secrets).await?,
+    };
+    Ok(Arc::from(boxed))
+}
+
+async fn run_bg<T, F>(fut: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    background(fut)
+        .await
+        .map_err(|e| format!("background task failed: {e}"))?
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| format!("JSON serialization error: {e}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreSnapshot {
+    groups: Vec<ConnectionGroup>,
+    connections: Vec<ConnectionConfig>,
+    snippets: Vec<SqlSnippet>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionStatusResult {
+    ok: bool,
+    version: String,
+    latency_ms: u64,
+    dialect: Dialect,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParsedUriResult {
+    config: ConnectionConfig,
+    password: Option<String>,
+}
+
+/// Persistent connection configs, groups, OS keyring secrets, snippets, and SQL history.
 #[module]
-pub struct Format;
+pub struct NavidogConfig;
 
-// A module: `Format.times(3)`. The struct's doc comment is the module's in
-// TS (`#[module]` on it and on this block).
 #[module]
-impl Format {
-    /// "once", "twice", "3 times".
-    pub fn times(count: u32) -> String {
-        match count {
-            1 => "once".to_owned(),
-            2 => "twice".to_owned(),
-            n => format!("{n} times"),
+impl NavidogConfig {
+    /// Loads saved connections, groups, and snippets as JSON.
+    pub fn load_store() -> Result<String, String> {
+        let store = ConfigStore::new(app_data_root());
+        let snapshot = StoreSnapshot {
+            groups: store.load_groups().map_err(|e| e.to_string())?,
+            connections: store.load_connections().map_err(|e| e.to_string())?,
+            snippets: store.load_snippets().map_err(|e| e.to_string())?,
+        };
+        to_json(&snapshot)
+    }
+
+    /// Creates or updates a connection and optionally saves its secrets in OS keyring.
+    pub fn save_connection(
+        config_json: String,
+        db_password: Option<String>,
+        ssh_secret: Option<String>,
+    ) -> Result<String, String> {
+        let root = app_data_root();
+        let store = ConfigStore::new(&root);
+        let mut cfg: ConnectionConfig =
+            serde_json::from_str(&config_json).map_err(|e| format!("invalid connection JSON: {e}"))?;
+        if cfg.id.trim().is_empty() {
+            cfg.id = Uuid::new_v4().to_string();
         }
+
+        let creds = open_credential_store(&root);
+        if cfg.save_password {
+            if let Some(pwd) = db_password.filter(|s| !s.is_empty()) {
+                creds
+                    .set_secret(&cfg.id, CredentialKind::DbPassword, &pwd)
+                    .map_err(|e| e.to_string())?;
+            }
+        } else {
+            let _ = creds.delete_secret(&cfg.id, CredentialKind::DbPassword);
+        }
+
+        if cfg.ssh.enabled && cfg.ssh.save_secret {
+            if let Some(sec) = ssh_secret.filter(|s| !s.is_empty()) {
+                creds
+                    .set_secret(&cfg.id, CredentialKind::SshPassword, &sec)
+                    .map_err(|e| e.to_string())?;
+            }
+        } else if !cfg.ssh.save_secret {
+            let _ = creds.delete_secret(&cfg.id, CredentialKind::SshPassword);
+        }
+
+        let saved = cfg.clone();
+        store.upsert_connection(cfg).map_err(|e| e.to_string())?;
+        to_json(&saved)
+    }
+
+    /// Removes a connection and clears its stored credentials.
+    pub fn delete_connection(id: String) -> Result<bool, String> {
+        let root = app_data_root();
+        let store = ConfigStore::new(&root);
+        let before = store.load_connections().map_err(|e| e.to_string())?.len();
+        let after = store.delete_connection(&id).map_err(|e| e.to_string())?.len();
+        let creds = open_credential_store(&root);
+        let _ = creds.delete_all_for_connection(&id);
+        if let Ok(mut reg) = session_registry().write() {
+            reg.remove(&id);
+        }
+        Ok(after < before)
+    }
+
+    /// Creates or updates a connection group.
+    pub fn save_group(group_json: String) -> Result<String, String> {
+        let store = ConfigStore::new(app_data_root());
+        let mut group: ConnectionGroup =
+            serde_json::from_str(&group_json).map_err(|e| format!("invalid group JSON: {e}"))?;
+        if group.id.trim().is_empty() {
+            group.id = Uuid::new_v4().to_string();
+        }
+        let saved = group.clone();
+        let mut groups = store.load_groups().map_err(|e| e.to_string())?;
+        if let Some(slot) = groups.iter_mut().find(|g| g.id == group.id) {
+            *slot = group;
+        } else {
+            groups.push(group);
+        }
+        store.save_groups(&groups).map_err(|e| e.to_string())?;
+        to_json(&saved)
+    }
+
+    /// Deletes a connection group and ungroups its connections.
+    pub fn delete_group(id: String) -> Result<bool, String> {
+        let store = ConfigStore::new(app_data_root());
+        let mut groups = store.load_groups().map_err(|e| e.to_string())?;
+        let before = groups.len();
+        groups.retain(|g| g.id != id);
+        store.save_groups(&groups).map_err(|e| e.to_string())?;
+        let mut conns = store.load_connections().map_err(|e| e.to_string())?;
+        for c in &mut conns {
+            if c.group_id.as_deref() == Some(id.as_str()) {
+                c.group_id = None;
+            }
+        }
+        store.save_connections(&conns).map_err(|e| e.to_string())?;
+        Ok(groups.len() < before)
+    }
+
+    /// Parses a MySQL, PostgreSQL, or SQLite URI into a draft connection config.
+    pub fn parse_uri(uri: String) -> Result<String, String> {
+        let parsed = parse_connection_uri(&uri).map_err(|e| e.to_string())?;
+        to_json(&ParsedUriResult {
+            config: parsed.config,
+            password: parsed.password,
+        })
+    }
+
+    /// Checks whether a connection has a saved password in the credential store.
+    pub fn has_saved_password(connection_id: String) -> Result<bool, String> {
+        let creds = open_credential_store(&app_data_root());
+        creds
+            .get_secret(&connection_id, CredentialKind::DbPassword)
+            .map(|v| v.is_some())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Lists recent SQL execution history entries.
+    pub fn list_history(limit: u32) -> Result<String, String> {
+        let store = ConfigStore::new(app_data_root());
+        let mut entries = store.load_history().map_err(|e| e.to_string())?;
+        entries.truncate(limit as usize);
+        to_json(&entries)
+    }
+
+    /// Clears all SQL execution history.
+    pub fn clear_history() -> Result<(), String> {
+        let store = ConfigStore::new(app_data_root());
+        store.clear_history().map_err(|e| e.to_string())
+    }
+
+    /// Saves or updates a reusable SQL snippet.
+    pub fn save_snippet(snippet_json: String) -> Result<String, String> {
+        let store = ConfigStore::new(app_data_root());
+        let mut snippet: SqlSnippet =
+            serde_json::from_str(&snippet_json).map_err(|e| format!("invalid snippet JSON: {e}"))?;
+        if snippet.id.trim().is_empty() {
+            snippet.id = Uuid::new_v4().to_string();
+        }
+        let saved = snippet.clone();
+        let mut snippets = store.load_snippets().map_err(|e| e.to_string())?;
+        if let Some(slot) = snippets.iter_mut().find(|s| s.id == snippet.id) {
+            *slot = snippet;
+        } else {
+            snippets.push(snippet);
+        }
+        store.save_snippets(&snippets).map_err(|e| e.to_string())?;
+        to_json(&saved)
+    }
+
+    /// Removes a saved SQL snippet.
+    pub fn delete_snippet(id: String) -> Result<bool, String> {
+        let store = ConfigStore::new(app_data_root());
+        let mut snippets = store.load_snippets().map_err(|e| e.to_string())?;
+        let before = snippets.len();
+        snippets.retain(|s| s.id != id);
+        store.save_snippets(&snippets).map_err(|e| e.to_string())?;
+        Ok(snippets.len() < before)
     }
 }
 
-/// A count kept in Rust.
-#[class]
-pub struct Counter {
-    count: u32,
+/// Async multi-dialect database session, metadata, query, mutation, and maintenance API.
+#[module]
+pub struct NavidogDb;
+
+#[module]
+impl NavidogDb {
+    /// Tests a connection config without persisting it to the active pool.
+    pub async fn test_connection(
+        config_json: String,
+        db_password: Option<String>,
+        ssh_secret: Option<String>,
+    ) -> Result<String, String> {
+        let root = app_data_root();
+        run_bg(async move {
+            let cfg: ConnectionConfig = serde_json::from_str(&config_json)
+                .map_err(|e| format!("invalid connection JSON: {e}"))?;
+            let creds = open_credential_store(&root);
+            let resolved_pwd = match db_password.filter(|s| !s.is_empty()) {
+                Some(p) => Some(p),
+                None if cfg.save_password && !cfg.id.is_empty() => creds
+                    .get_secret(&cfg.id, CredentialKind::DbPassword)
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let resolved_ssh = match ssh_secret.filter(|s| !s.is_empty()) {
+                Some(s) => Some(s),
+                None if cfg.ssh.save_secret && !cfg.id.is_empty() => creds
+                    .get_secret(&cfg.id, CredentialKind::SshPassword)
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let session = open_driver_session(
+                &cfg,
+                &ConnectSecrets {
+                    db_password: resolved_pwd,
+                    ssh_secret: resolved_ssh,
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+            let latency_ms = session.ping().await.map_err(|e| format!("{e:#}"))?;
+            let version = session
+                .server_version()
+                .await
+                .unwrap_or_else(|_| cfg.dialect.display_name().to_owned());
+            to_json(&ConnectionStatusResult {
+                ok: true,
+                version,
+                latency_ms,
+                dialect: cfg.dialect,
+            })
+        })
+        .await
+    }
+
+    /// Opens and registers an active session for a saved connection ID.
+    pub async fn connect(
+        connection_id: String,
+        db_password: Option<String>,
+        ssh_secret: Option<String>,
+    ) -> Result<String, String> {
+        let root = app_data_root();
+        run_bg(async move {
+            let store = ConfigStore::new(&root);
+            let cfg = store
+                .load_connections()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|c| c.id == connection_id)
+                .ok_or_else(|| format!("connection '{connection_id}' not found"))?;
+            let creds = open_credential_store(&root);
+            let resolved_pwd = match db_password.filter(|s| !s.is_empty()) {
+                Some(p) => Some(p),
+                None if cfg.save_password => creds
+                    .get_secret(&cfg.id, CredentialKind::DbPassword)
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let resolved_ssh = match ssh_secret.filter(|s| !s.is_empty()) {
+                Some(s) => Some(s),
+                None if cfg.ssh.save_secret => creds
+                    .get_secret(&cfg.id, CredentialKind::SshPassword)
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+
+            let session = open_driver_session(
+                &cfg,
+                &ConnectSecrets {
+                    db_password: resolved_pwd,
+                    ssh_secret: resolved_ssh,
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+            let latency_ms = session.ping().await.map_err(|e| format!("{e:#}"))?;
+            let version = session
+                .server_version()
+                .await
+                .unwrap_or_else(|_| cfg.dialect.display_name().to_owned());
+
+            {
+                let mut reg = session_registry()
+                    .write()
+                    .map_err(|_| "session registry lock poisoned".to_owned())?;
+                reg.insert(
+                    connection_id,
+                    ActiveSession {
+                        name: cfg.name.clone(),
+                        dialect: cfg.dialect,
+                        session,
+                    },
+                );
+            }
+
+            to_json(&ConnectionStatusResult {
+                ok: true,
+                version,
+                latency_ms,
+                dialect: cfg.dialect,
+            })
+        })
+        .await
+    }
+
+    /// Closes an active session.
+    pub fn disconnect(connection_id: String) -> Result<bool, String> {
+        let mut reg = session_registry()
+            .write()
+            .map_err(|_| "session registry lock poisoned".to_owned())?;
+        Ok(reg.remove(&connection_id).is_some())
+    }
+
+    /// Returns whether a connection currently has an active session.
+    pub fn is_connected(connection_id: String) -> bool {
+        session_registry()
+            .read()
+            .map(|r| r.contains_key(&connection_id))
+            .unwrap_or(false)
+    }
+
+    /// Lists databases available on the connected server.
+    pub async fn list_databases(connection_id: String) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            let dbs = session.list_databases().await.map_err(|e| format!("{e:#}"))?;
+            to_json(&dbs)
+        })
+        .await
+    }
+
+    /// Lists schemas inside a database (PostgreSQL / SQLite).
+    pub async fn list_schemas(
+        connection_id: String,
+        database: Option<String>,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            let schemas = session
+                .list_schemas(database.as_deref())
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&schemas)
+        })
+        .await
+    }
+
+    /// Lists objects (tables, views, functions, procedures, triggers, events).
+    pub async fn list_objects(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        kind: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let obj_kind = parse_object_kind(&kind)?;
+        run_bg(async move {
+            let items = session
+                .list_objects(database.as_deref(), schema.as_deref(), obj_kind)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&items)
+        })
+        .await
+    }
+
+    /// Returns complete metadata (columns, indexes, FKs, checks, triggers) for a table.
+    pub async fn describe_table(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            let meta = session
+                .describe_table(database.as_deref(), schema.as_deref(), &table)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&meta)
+        })
+        .await
+    }
+
+    /// Fetches the formatted DDL statement for an object.
+    pub async fn object_ddl(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        kind: String,
+        name: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let obj_kind = parse_object_kind(&kind)?;
+        run_bg(async move {
+            session
+                .object_ddl(database.as_deref(), schema.as_deref(), obj_kind, &name)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Reads a paginated, filtered, multi-sorted page of rows from a table.
+    pub async fn read_page(
+        connection_id: String,
+        request_json: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let req: TableReadRequest =
+            serde_json::from_str(&request_json).map_err(|e| format!("invalid page request: {e}"))?;
+        run_bg(async move {
+            let page = session.read_page(&req).await.map_err(|e| format!("{e:#}"))?;
+            to_json(&page)
+        })
+        .await
+    }
+
+    /// Previews dialect-accurate SQL statements for staged Table Viewer edits without executing.
+    pub fn preview_changes(
+        dialect: String,
+        schema: Option<String>,
+        table: String,
+        changes_json: String,
+    ) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        let changes: Vec<RowChange> =
+            serde_json::from_str(&changes_json).map_err(|e| format!("invalid row changes: {e}"))?;
+        let stmts = build_row_change_sql(d, schema.as_deref(), &table, &changes)
+            .map_err(|e| format!("{e:#}"))?;
+        to_json(&stmts)
+    }
+
+    /// Applies staged Table Viewer edits inside a single database transaction.
+    pub async fn apply_changes(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+        changes_json: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let changes: Vec<RowChange> =
+            serde_json::from_str(&changes_json).map_err(|e| format!("invalid row changes: {e}"))?;
+        run_bg(async move {
+            let executed = session
+                .apply_changes(database.as_deref(), schema.as_deref(), &table, &changes)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&executed)
+        })
+        .await
+    }
+
+    /// Executes one or more SQL statements and logs the run in SQL history.
+    pub async fn execute_sql(
+        connection_id: String,
+        database: Option<String>,
+        sql: String,
+    ) -> Result<String, String> {
+        let (conn_name, dialect, session) = get_active(&connection_id)?;
+        let root = app_data_root();
+        let conn_id_for_log = connection_id.clone();
+        let db_for_log = database.clone();
+        let sql_for_log = sql.clone();
+        run_bg(async move {
+            let res = session.execute_sql(database.as_deref(), &sql).await;
+            let store = ConfigStore::new(&root);
+            match res {
+                Ok(exec) => {
+                    let total_rows: u64 = exec.results.iter().map(|r| r.affected_rows).sum();
+                    let _ = store.append_history(
+                        SqlHistoryEntry::success(
+                            conn_id_for_log,
+                            conn_name,
+                            db_for_log,
+                            dialect,
+                            sql_for_log,
+                            exec.total_elapsed_ms,
+                            Some(total_rows),
+                        ),
+                        500,
+                    );
+                    to_json(&exec)
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    let _ = store.append_history(
+                        SqlHistoryEntry::failure(
+                            conn_id_for_log,
+                            conn_name,
+                            db_for_log,
+                            dialect,
+                            sql_for_log,
+                            0,
+                            msg.clone(),
+                        ),
+                        500,
+                    );
+                    Err(msg)
+                }
+            }
+        })
+        .await
+    }
+
+    /// Runs `EXPLAIN` / `EXPLAIN QUERY PLAN` for a SQL statement.
+    pub async fn explain_sql(
+        connection_id: String,
+        database: Option<String>,
+        sql: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            let plan = session
+                .explain_sql(database.as_deref(), &sql)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&plan)
+        })
+        .await
+    }
+
+    /// Begins an explicit transaction on the connection session.
+    pub async fn begin_tx(connection_id: String) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move { session.begin_tx().await.map_err(|e| format!("{e:#}")) }).await
+    }
+
+    /// Commits the active explicit transaction.
+    pub async fn commit_tx(connection_id: String) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move { session.commit_tx().await.map_err(|e| format!("{e:#}")) }).await
+    }
+
+    /// Rolls back the active explicit transaction.
+    pub async fn rollback_tx(connection_id: String) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move { session.rollback_tx().await.map_err(|e| format!("{e:#}")) }).await
+    }
+
+    /// Runs a dialect-specific table maintenance action.
+    pub async fn maintain_table(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+        action: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let act = parse_maintenance_action(&action)?;
+        run_bg(async move {
+            let out = session
+                .maintain_table(database.as_deref(), schema.as_deref(), &table, act)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&out)
+        })
+        .await
+    }
+
+    /// Creates a new database on the connected server.
+    pub async fn create_database(
+        connection_id: String,
+        name: String,
+        charset: Option<String>,
+        collation: Option<String>,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            session
+                .create_database(&name, charset.as_deref(), collation.as_deref())
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Creates a new schema inside a database.
+    pub async fn create_schema(
+        connection_id: String,
+        database: Option<String>,
+        name: String,
+        owner: Option<String>,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            session
+                .create_schema(database.as_deref(), &name, owner.as_deref())
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Drops an object (table, view, function, procedure, trigger, event).
+    pub async fn drop_object(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        kind: String,
+        name: String,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        let obj_kind = parse_object_kind(&kind)?;
+        run_bg(async move {
+            session
+                .drop_object(database.as_deref(), schema.as_deref(), obj_kind, &name)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Renames a table or view.
+    pub async fn rename_object(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        kind: String,
+        old_name: String,
+        new_name: String,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        let obj_kind = parse_object_kind(&kind)?;
+        run_bg(async move {
+            session
+                .rename_object(
+                    database.as_deref(),
+                    schema.as_deref(),
+                    obj_kind,
+                    &old_name,
+                    &new_name,
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Duplicates a table's structure (and optionally copies all rows).
+    pub async fn duplicate_table(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        source: String,
+        target: String,
+        with_data: bool,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            session
+                .duplicate_table(
+                    database.as_deref(),
+                    schema.as_deref(),
+                    &source,
+                    &target,
+                    with_data,
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Truncates a table.
+    pub async fn truncate_table(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            session
+                .truncate_table(database.as_deref(), schema.as_deref(), &table)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
+
+    /// Empties a table via `DELETE FROM`.
+    pub async fn empty_table(
+        connection_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        table: String,
+    ) -> Result<(), String> {
+        let session = get_session(&connection_id)?;
+        run_bg(async move {
+            session
+                .empty_table(database.as_deref(), schema.as_deref(), &table)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+    }
 }
 
-// A class: `new Counter()`, `counter.increment()`, `counter.count`.
-#[class]
-impl Counter {
-    /// A counter at 0.
-    pub fn new() -> Self {
-        Counter { count: 0 }
+/// Dialect-aware SQL statement splitting, formatting, and context-aware completion.
+#[module]
+pub struct NavidogSql;
+
+#[module]
+impl NavidogSql {
+    /// Splits a SQL script into individual statements with byte offsets.
+    pub fn split_statements(dialect: String, sql: String) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        to_json(&split_statements(d, &sql))
     }
 
-    /// Adds one; the new count.
-    pub fn increment(&mut self) -> u32 {
-        self.count += 1;
-        self.count
+    /// Returns the statement enclosing `offset`, or `null` if none.
+    pub fn statement_at_offset(
+        dialect: String,
+        sql: String,
+        offset: u32,
+    ) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        to_json(&statement_at_offset(d, &sql, offset as usize))
     }
 
-    /// The count.
-    #[getter]
-    pub fn count(&self) -> u32 {
-        self.count
+    /// Formats a SQL script with normalized keyword casing and clause line breaks.
+    pub fn format(dialect: String, sql: String) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        Ok(format_sql(d, &sql))
+    }
+
+    /// Computes context-aware SQL completion candidates at `offset`.
+    pub fn complete(
+        dialect: String,
+        sql: String,
+        offset: u32,
+        catalog_json: String,
+    ) -> Result<String, String> {
+        let d = parse_dialect(&dialect)?;
+        let catalog: CompletionCatalog =
+            serde_json::from_str(&catalog_json).unwrap_or_default();
+        to_json(&complete_sql(d, &sql, offset as usize, &catalog))
+    }
+}
+
+/// Table draft DDL diffing and transactional schema application.
+#[module]
+pub struct NavidogSchema;
+
+#[module]
+impl NavidogSchema {
+    /// Diffs an optional existing `TableMetadata` against a `TableDraft` and returns a `SchemaDiffPlan`.
+    pub fn diff_table(
+        before_json: Option<String>,
+        after_json: String,
+    ) -> Result<String, String> {
+        let before: Option<TableMetadata> = match before_json.filter(|s| !s.trim().is_empty()) {
+            Some(raw) => Some(
+                serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid existing table metadata: {e}"))?,
+            ),
+            None => None,
+        };
+        let after: TableDraft = serde_json::from_str(&after_json)
+            .map_err(|e| format!("invalid table draft: {e}"))?;
+        let plan = diff_table_draft(before.as_ref(), &after).map_err(|e| format!("{e:#}"))?;
+        to_json(&plan)
+    }
+
+    /// Applies a `TableDraft` diff plan to an active database connection.
+    pub async fn apply_table_draft(
+        connection_id: String,
+        database: Option<String>,
+        before_json: Option<String>,
+        after_json: String,
+    ) -> Result<String, String> {
+        let session = get_session(&connection_id)?;
+        let before: Option<TableMetadata> = match before_json.filter(|s| !s.trim().is_empty()) {
+            Some(raw) => Some(
+                serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid existing table metadata: {e}"))?,
+            ),
+            None => None,
+        };
+        let after: TableDraft = serde_json::from_str(&after_json)
+            .map_err(|e| format!("invalid table draft: {e}"))?;
+        let plan = diff_table_draft(before.as_ref(), &after).map_err(|e| format!("{e:#}"))?;
+        run_bg(async move {
+            if plan.statements.is_empty() {
+                return to_json(&plan);
+            }
+            let script = plan.statements.join("\n");
+            session
+                .execute_sql(database.as_deref(), &script)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            to_json(&plan)
+        })
+        .await
     }
 }
