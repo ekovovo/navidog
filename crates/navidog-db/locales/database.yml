@@ -1,5 +1,0 @@
-_version: 2
-database:
-  operation_connection_retired:
-    en: The operation's connection was closed or reopened.
-    zh-CN: 操作所属的连接已关闭或重新打开。
