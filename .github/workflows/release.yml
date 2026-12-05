@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.8.1"
+
+jobs:
+  build:
+    name: package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-aarch64
+            os: macos-latest
+            target: macos
+            rust_target: aarch64-apple-darwin
+          - label: macos-x86_64
+            os: macos-15-intel
+            target: macos
+            rust_target: x86_64-apple-darwin
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: linux
+            rust_target: x86_64-unknown-linux-gnu
+          - label: windows-x86_64
+            os: windows-latest
+            target: windows
+            rust_target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.label }}
+
+      - name: Install Linux GTK4 prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
+
+      - name: Install nsh CLI
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Import macOS signing certificate (when configured)
+        if: runner.os == 'macOS' && env.MACOS_CERTIFICATE != ''
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/navidog-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PWD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+      - name: Package application
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_name }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          SEMVER="${VERSION#v}"
+          mkdir -p dist
+          if [ "${{ matrix.target }}" = "macos" ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            nsh package --target macos --app-version "$SEMVER" --sign "$MACOS_SIGN_IDENTITY" -o dist
+            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+              APP_BUNDLE="$(find dist -maxdepth 1 -name '*.app' | head -n 1)"
+              ARCHIVE="$(find dist -maxdepth 1 -name '*.tar.gz' | head -n 1)"
+              ditto -c -k --keepParent "$APP_BUNDLE" dist/notarize.zip
+              xcrun notarytool submit dist/notarize.zip \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --wait
+              xcrun stapler staple "$APP_BUNDLE"
+              rm -f dist/notarize.zip "$ARCHIVE"
+              tar -czf "$ARCHIVE" -C dist "$(basename "$APP_BUNDLE")"
+            fi
+          else
+            nsh package --target "${{ matrix.target }}" --app-version "$SEMVER" -o dist
+          fi
+
+      - name: Upload packaged archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish:
+    name: sign manifest & publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install nsh CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Fetch previous stable release archives for zstd delta patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous
+          PREV_TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 5 --json tagName \
+            --jq "[.[] | select(.tagName != \"${GITHUB_REF_NAME}\")][0].tagName // empty" || true)"
+          if [ -n "$PREV_TAG" ]; then
+            echo "Found previous stable release: $PREV_TAG"
+            gh release download "$PREV_TAG" -p 'Navidog-*.tar.gz' -p 'Navidog-*.zip' -D previous || true
+          fi
+
+      - name: Generate release notes and signed update manifest
+        env:
+          NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+        run: |
+          git log -n 30 --pretty=format:"- %s (%h)" > CHANGES.md
+          ARGS=(
+            --notes CHANGES.md
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+            -o manifest
+          )
+          if [ -n "${NSH_UPDATE_PRIVATE_KEY:-}" ]; then
+            printf '%s\n' "$NSH_UPDATE_PRIVATE_KEY" > update.secret
+            chmod 600 update.secret
+            ARGS+=(--key update.secret)
+          fi
+          for prev in previous/*.tar.gz previous/*.zip; do
+            [ -f "$prev" ] && ARGS+=(--previous "$prev")
+          done
+          mkdir -p manifest
+          shopt -s nullglob
+          ARCHIVES=(artifacts/*.tar.gz artifacts/*.zip)
+          nsh update-manifest "${ARCHIVES[@]}" "${ARGS[@]}"
+          rm -f update.secret
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          FILES=(artifacts/*.tar.gz artifacts/*.zip manifest/*)
+          gh release create "${GITHUB_REF_NAME}" "${FILES[@]}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file CHANGES.md

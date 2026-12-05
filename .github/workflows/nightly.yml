@@ -1,0 +1,155 @@
+name: Nightly
+
+on:
+  push:
+    branches: ["main"]
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.8.1"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      build_num: ${{ steps.ver.outputs.build_num }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          DATE_STAMP="$(date -u +'%Y%m%d')"
+          BUILD_NUM="$(date -u +'%Y%m%d%H')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BASE_VER="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+          echo "version=${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: nightly (${{ matrix.label }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-aarch64
+            os: macos-latest
+            target: macos
+            rust_target: aarch64-apple-darwin
+          - label: macos-x86_64
+            os: macos-15-intel
+            target: macos
+            rust_target: x86_64-apple-darwin
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: linux
+            rust_target: x86_64-unknown-linux-gnu
+          - label: windows-x86_64
+            os: windows-latest
+            target: windows
+            rust_target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-${{ matrix.label }}
+
+      - name: Install Linux GTK4 prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
+
+      - name: Install nsh CLI
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Package nightly archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          nsh package \
+            --target "${{ matrix.target }}" \
+            --app-version "${{ needs.prepare.outputs.version }}" \
+            --build "${{ needs.prepare.outputs.build_num }}" \
+            -o dist
+
+      - name: Upload nightly artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.label }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish-nightly:
+    name: publish rolling nightly release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nsh CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Sign nightly update manifest
+        env:
+          NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+        run: |
+          echo "Nightly build ${{ needs.prepare.outputs.version }} (commit ${{ needs.prepare.outputs.short_sha }})." > NIGHTLY.md
+          mkdir -p manifest
+          ARGS=(
+            --notes NIGHTLY.md
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly"
+            -o manifest
+          )
+          if [ -n "${NSH_UPDATE_PRIVATE_KEY:-}" ]; then
+            printf '%s\n' "$NSH_UPDATE_PRIVATE_KEY" > update.secret
+            chmod 600 update.secret
+            ARGS+=(--key update.secret)
+          fi
+          shopt -s nullglob
+          ARCHIVES=(artifacts/*.tar.gz artifacts/*.zip)
+          nsh update-manifest "${ARCHIVES[@]}" "${ARGS[@]}"
+          rm -f update.secret
+
+      - name: Replace rolling nightly release atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete nightly --yes --cleanup-tag || true
+          shopt -s nullglob
+          FILES=(artifacts/*.tar.gz artifacts/*.zip manifest/*)
+          gh release create nightly "${FILES[@]}" \
+            --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "Nightly (${{ needs.prepare.outputs.short_sha }})" \
+            --notes-file NIGHTLY.md

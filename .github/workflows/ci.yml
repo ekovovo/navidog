@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "refactor/nsh"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.8.1"
+
+jobs:
+  check-and-test:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux GTK4 prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
+
+      - name: Install nsh CLI
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Rust workspace unit tests
+        run: cargo test --workspace
+
+      - name: NSH typecheck, bundle, and headless UI tests
+        shell: bash
+        run: |
+          nsh check
+          nsh build
+          nsh test
+
+  integration-db:
+    name: real-db integration (MySQL / MariaDB / PostgreSQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Start test database services
+        run: docker compose up -d --wait
+
+      - name: Run ignored integration tests against live databases
+        env:
+          NAVIDOG_MYSQL_URL: "mysql://navidog:navidog_password@127.0.0.1:13306/navidog_test"
+          NAVIDOG_MARIADB_URL: "mysql://navidog:navidog_password@127.0.0.1:13307/navidog_test"
+          NAVIDOG_POSTGRES_URL: "postgres://navidog:navidog_password@127.0.0.1:15432/navidog_test"
+        run: cargo test --workspace -- --ignored --nocapture
+
+      - name: Tear down test services
+        if: always()
+        run: docker compose down -v
