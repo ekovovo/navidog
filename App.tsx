@@ -1,27 +1,18 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount } from "nsh";
 import { Window } from "nsh/desktop";
-import { Badge, Counter, Format } from "navidog-native";
+import { AppShell } from "./src/features/shell/AppShell";
 
-// Its count lives in Rust (`ext/navidog-native/src/lib.rs`).
-const counter = new Counter();
-
-function App() {
-  const count = signal(counter.count);
+function Root() {
   return (
-    <View
-      style={{
-        flex: 1,
-        paddingTop: "env(safe-area-inset-top)",
-        paddingRight: "env(safe-area-inset-right)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-        paddingLeft: "env(safe-area-inset-left)",
-        alignItems: "center", justifyContent: "center", gap: 16,
-      }}
+    <Window
+      id="main"
+      title="Navidog"
+      titleBar={{ style: "hidden", height: 38 }}
+      minSize={{ width: 920, height: 600 }}
     >
-      <Text class="text-foreground" style={{ fontSize: 22 }}>{count() ? `Pressed ${Format.times(count())}` : "Not pressed yet"}</Text>
-      <Badge label="Press me" onPress={() => count.set(counter.increment())} />
-    </View>
+      <AppShell />
+    </Window>
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+mount(Root);

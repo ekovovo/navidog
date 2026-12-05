@@ -63,13 +63,23 @@ const ICON_SIZES: Record<ButtonSize, number> = {
 
 /** Styled button wrapping `nsh/base` Button with semantic tokens and consistent states. */
 export function Button(props: AppButtonProps) {
-  const [own, rest] = split(props, ["variant", "size", "icon", "iconRight", "label", "children", "class"]);
+  const [own, rest] = split(props, [
+    "variant",
+    "size",
+    "icon",
+    "iconRight",
+    "label",
+    "children",
+    "class",
+    "onPress",
+  ]);
   const variant = () => own.variant ?? "secondary";
   const size = () => own.size ?? "sm";
 
   return (
     <BaseButton
       {...rest}
+      onPress={() => own.onPress?.()}
       class={`flex-row items-center justify-center transition-all duration-120 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${own.class ?? ""}`}
     >
       <If when={own.icon}>
@@ -113,6 +123,7 @@ export function IconButton(props: IconButtonProps) {
     "active",
     "tone",
     "class",
+    "onPress",
   ]);
   const size = () => own.size ?? "sm";
   const variant = () => own.variant ?? "ghost";
@@ -126,6 +137,7 @@ export function IconButton(props: IconButtonProps) {
   return (
     <BaseButton
       {...rest}
+      onPress={() => own.onPress?.()}
       selected={own.active}
       accessibilityLabel={own.accessibilityLabel}
       tooltip={
