@@ -11,6 +11,7 @@ import {
   type SchemaInfo,
   type SqlSnippet,
   type TableMetadata,
+  type VaultStatus,
   nativeApi,
 } from "../lib/native";
 import { quickOpenEntries, type QuickObjectEntry } from "../features/command-palette/CommandPalettes";
@@ -57,6 +58,26 @@ export const objectsByScope = signal<Record<string, ObjectSummary[]>>({});
 export const inspectorTarget = signal<InspectorTarget | null>(null);
 export const passwordPrompt = signal<PasswordPromptState | null>(null);
 export const connectionError = signal<string | null>(null);
+
+export const vaultStatus = signal<VaultStatus>({
+  mode: "machine",
+  locked: false,
+  secretCount: 0,
+});
+
+export interface MasterUnlockPromptState {
+  error?: string | null;
+  onUnlocked?: () => void;
+}
+export const masterUnlockPrompt = signal<MasterUnlockPromptState | null>(null);
+
+export function refreshVaultStatus(): void {
+  try {
+    vaultStatus.set(nativeApi.vaultStatus());
+  } catch {
+    // Graceful fallback in isolated headless tests.
+  }
+}
 
 export function scopeKey(
   connectionId: string,
@@ -111,6 +132,7 @@ export function loadConnectionStore(): void {
     connections.set(store.connections ?? []);
     snippets.set(store.snippets ?? []);
     syncQuickOpenEntries();
+    refreshVaultStatus();
   } catch {
     // Graceful fallback when running in isolated headless tests.
   }
@@ -148,6 +170,24 @@ export async function connectToConnection(
 ): Promise<boolean> {
   const cfg = getConnectionById(id);
   if (!cfg) return false;
+
+  // If master-password vault is locked and this connection uses saved credentials,
+  // prompt once for the single Master Password instead of failing silently.
+  refreshVaultStatus();
+  if (
+    cfg.dialect !== "sqlite" &&
+    dbPassword === undefined &&
+    vaultStatus().locked &&
+    (cfg.savePassword || nativeApi.hasSavedPassword(id))
+  ) {
+    masterUnlockPrompt.set({
+      error: null,
+      onUnlocked: () => {
+        void connectToConnection(id);
+      },
+    });
+    return false;
+  }
 
   // Ask password interactively if user opted out of saving credentials.
   if (

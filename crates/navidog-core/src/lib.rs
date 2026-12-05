@@ -1,8 +1,9 @@
-//! UI-free core domain models, JSON persistence, URI parser, OS credential storage,
+//! UI-free core domain models, JSON persistence, URI parser, single-key encrypted secret vault,
 //! and SQL execution history / snippet storage for Navidog.
 
 pub mod config;
 pub mod credentials;
+pub mod crypto;
 pub mod history;
 pub mod uri;
 
@@ -10,6 +11,7 @@ pub use config::{
     ConfigStore, ConnectionConfig, ConnectionGroup, Dialect, SshAuthMethod, SshConfig, SslConfig,
     SslMode,
 };
-pub use credentials::{CredentialKind, CredentialStore, FileFallbackCredentials, KeyringStore};
+pub use credentials::{CredentialKind, CredentialStore, KeyringStore, SecretVault, VaultStatus};
+pub use crypto::{CryptoError, CryptoMode, Key, Secret};
 pub use history::{SqlHistoryEntry, SqlSnippet};
 pub use uri::parse_connection_uri;

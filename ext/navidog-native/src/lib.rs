@@ -43,11 +43,50 @@ fn session_registry() -> &'static RwLock<HashMap<String, ActiveSession>> {
 }
 
 fn app_data_root() -> PathBuf {
-    data_dir().unwrap_or_else(|| std::env::temp_dir().join("navidog"))
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        if let Ok(explicit) = std::env::var("NAVIDOG_DATA_DIR") {
+            if !explicit.is_empty() {
+                return PathBuf::from(explicit);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Navidog");
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("Navidog");
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+                if !xdg.is_empty() {
+                    return PathBuf::from(xdg).join("navidog");
+                }
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("navidog");
+            }
+        }
+        std::env::temp_dir().join("navidog")
+    })
+    .clone()
 }
 
-fn open_credential_store(root: &std::path::Path) -> KeyringStore {
-    KeyringStore::new(root)
+fn credential_vault() -> &'static KeyringStore {
+    static VAULT: OnceLock<KeyringStore> = OnceLock::new();
+    VAULT.get_or_init(|| KeyringStore::new(app_data_root()))
+}
+
+fn open_credential_store(_root: &std::path::Path) -> &'static KeyringStore {
+    credential_vault()
 }
 
 fn get_active(connection_id: &str) -> Result<(String, Dialect, Arc<dyn Session>), String> {
@@ -264,13 +303,50 @@ impl NavidogConfig {
         })
     }
 
-    /// Checks whether a connection has a saved password in the credential store.
+    /// Checks whether a connection has a saved password in the encrypted vault without prompting.
     pub fn has_saved_password(connection_id: String) -> Result<bool, String> {
-        let creds = open_credential_store(&app_data_root());
-        creds
-            .get_secret(&connection_id, CredentialKind::DbPassword)
-            .map(|v| v.is_some())
+        credential_vault()
+            .has_secret(&connection_id, CredentialKind::DbPassword)
             .map_err(|e| e.to_string())
+    }
+
+    /// Returns the secret vault's encryption mode (`"machine"` or `"master"`) and lock status.
+    pub fn vault_status() -> Result<String, String> {
+        let status = credential_vault().status().map_err(|e| e.to_string())?;
+        to_json(&status)
+    }
+
+    /// Unlocks a master-password-protected vault once for the current session.
+    pub fn unlock_vault(password: String) -> Result<String, String> {
+        let status = credential_vault()
+            .unlock_master(&password)
+            .map_err(|e| e.to_string())?;
+        to_json(&status)
+    }
+
+    /// Locks the vault in memory (clears cached key).
+    pub fn lock_vault() -> Result<String, String> {
+        let status = credential_vault().lock().map_err(|e| e.to_string())?;
+        to_json(&status)
+    }
+
+    /// Sets or changes the single Master Password, re-encrypting all stored secrets atomically.
+    pub fn set_master_password(
+        new_password: String,
+        current_password: Option<String>,
+    ) -> Result<String, String> {
+        let status = credential_vault()
+            .set_master_password(&new_password, current_password.as_deref())
+            .map_err(|e| e.to_string())?;
+        to_json(&status)
+    }
+
+    /// Removes the Master Password and switches back to the single per-machine keychain key.
+    pub fn clear_master_password(current_password: Option<String>) -> Result<String, String> {
+        let status = credential_vault()
+            .clear_master_password(current_password.as_deref())
+            .map_err(|e| e.to_string())?;
+        to_json(&status)
     }
 
     /// Lists recent SQL execution history entries.

@@ -90,6 +90,12 @@ export interface SqlHistoryEntry {
   error?: string | null;
 }
 
+export interface VaultStatus {
+  mode: "machine" | "master";
+  locked: boolean;
+  secretCount: number;
+}
+
 export interface ConnectionStatusResult {
   ok: boolean;
   version: string;
@@ -389,6 +395,25 @@ export const nativeApi = {
   },
   hasSavedPassword(connectionId: string): boolean {
     return NavidogConfig.hasSavedPassword(connectionId);
+  },
+  vaultStatus(): VaultStatus {
+    return JSON.parse(NavidogConfig.vaultStatus()) as VaultStatus;
+  },
+  unlockVault(password: string): VaultStatus {
+    return JSON.parse(NavidogConfig.unlockVault(password)) as VaultStatus;
+  },
+  lockVault(): VaultStatus {
+    return JSON.parse(NavidogConfig.lockVault()) as VaultStatus;
+  },
+  setMasterPassword(newPassword: string, currentPassword?: string | null): VaultStatus {
+    return JSON.parse(
+      NavidogConfig.setMasterPassword(newPassword, currentPassword ?? null),
+    ) as VaultStatus;
+  },
+  clearMasterPassword(currentPassword?: string | null): VaultStatus {
+    return JSON.parse(
+      NavidogConfig.clearMasterPassword(currentPassword ?? null),
+    ) as VaultStatus;
   },
   listHistory(limit = 100): SqlHistoryEntry[] {
     return JSON.parse(NavidogConfig.listHistory(limit)) as SqlHistoryEntry[];
