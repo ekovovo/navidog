@@ -18,6 +18,7 @@ import { quickOpenEntries, type QuickObjectEntry } from "../features/command-pal
 import {
   closeConnectionDialog,
   connectionDialogState,
+  focusObjectsTab,
   openEditConnectionDialog as openEditConnDialog,
   openWorkspaceTab,
   statusInfo,
@@ -52,6 +53,8 @@ export const connections = signal<ConnectionConfig[]>([]);
 export const snippets = signal<SqlSnippet[]>([]);
 export const connectedStatus = signal<Record<string, ConnectionStatusResult>>({});
 export const connectingIds = signal<Record<string, boolean>>({});
+/** Tracks in-flight database / schema / object list fetches for loading indicators. */
+export const loadingScopes = signal<Record<string, boolean>>({});
 export const databasesByConn = signal<Record<string, DatabaseInfo[]>>({});
 export const schemasByConnDb = signal<Record<string, SchemaInfo[]>>({});
 export const objectsByScope = signal<Record<string, ObjectSummary[]>>({});
@@ -146,6 +149,32 @@ export function saveConnectionConfig(
   const saved = nativeApi.saveConnection(cfg, dbPassword, sshSecret);
   loadConnectionStore();
   return saved;
+}
+
+export function duplicateConnectionConfig(id: string): void {
+  const existing = getConnectionById(id);
+  if (!existing) return;
+  const copy: ConnectionConfig = {
+    ...existing,
+    id: "",
+    name: `${existing.name} (Copy)`,
+    ssl: { ...existing.ssl },
+    ssh: { ...existing.ssh },
+    extraParams: { ...(existing.extraParams ?? {}) },
+  };
+  saveConnectionConfig(copy);
+}
+
+export function saveConnectionGroup(name: string, id = ""): void {
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  nativeApi.saveGroup({ id, name: trimmed });
+  loadConnectionStore();
+}
+
+export function removeConnectionGroup(id: string): void {
+  nativeApi.deleteGroup(id);
+  loadConnectionStore();
 }
 
 export function removeConnectionConfig(id: string): void {
@@ -256,6 +285,8 @@ export function disconnectConnection(id: string): void {
 export async function refreshDatabases(connectionId: string): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
+  const loadKey = `dbs:${connectionId}`;
+  loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
   try {
     const dbs = await nativeApi.listDatabases(connectionId);
     databasesByConn.update((m) => ({ ...m, [connectionId]: dbs }));
@@ -280,6 +311,12 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
     }
   } catch (err) {
     connectionError.set(err instanceof Error ? err.message : String(err));
+  } finally {
+    loadingScopes.update((m) => {
+      const next = { ...m };
+      delete next[loadKey];
+      return next;
+    });
   }
 }
 
@@ -290,6 +327,8 @@ export async function refreshAllObjects(
 ): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
+  const loadKey = `objs:${connectionId}:${database ?? ""}:${schema ?? ""}`;
+  loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
   const kinds: ObjectKind[] =
     cfg.dialect === "sqlite"
       ? ["table", "view", "trigger"]
@@ -297,20 +336,28 @@ export async function refreshAllObjects(
         ? ["table", "view", "function", "procedure", "trigger"]
         : ["table", "view", "function", "procedure", "trigger", "event"];
 
-  await Promise.all(
-    kinds.map(async (kind) => {
-      try {
-        const list = await nativeApi.listObjects(connectionId, kind, database, schema);
-        objectsByScope.update((m) => ({
-          ...m,
-          [scopeKey(connectionId, database, schema, kind)]: list,
-        }));
-      } catch {
-        // Some dialects/privileges restrict events or procedures; skip cleanly.
-      }
-    }),
-  );
-  syncQuickOpenEntries();
+  try {
+    await Promise.all(
+      kinds.map(async (kind) => {
+        try {
+          const list = await nativeApi.listObjects(connectionId, kind, database, schema);
+          objectsByScope.update((m) => ({
+            ...m,
+            [scopeKey(connectionId, database, schema, kind)]: list,
+          }));
+        } catch {
+          // Some dialects/privileges restrict events or procedures; skip cleanly.
+        }
+      }),
+    );
+    syncQuickOpenEntries();
+  } finally {
+    loadingScopes.update((m) => {
+      const next = { ...m };
+      delete next[loadKey];
+      return next;
+    });
+  }
 }
 
 export function selectConnectionInspector(cfg: ConnectionConfig): void {
@@ -377,10 +424,17 @@ export function openTableTab(
   database?: string | null,
   schema?: string | null,
 ): void {
+  const connName = getConnectionById(connectionId)?.name;
+  const scopeLabel = schema || database;
+  const title = scopeLabel
+    ? connName
+      ? `${table}@${scopeLabel} (${connName})`
+      : `${table}@${scopeLabel}`
+    : table;
   openWorkspaceTab({
     id: `table:${connectionId}:${database ?? ""}:${schema ?? ""}:${table}`,
     kind: "table",
-    title: table,
+    title,
     connectionId,
     database: database ?? undefined,
     schema: schema ?? undefined,
@@ -395,16 +449,10 @@ export function openObjectListTab(
   schema?: string | null,
   kind: ObjectKind = "table",
 ): void {
-  const label = schema || database || getConnectionById(connectionId)?.name || t("navigator.cat_tables");
-  openWorkspaceTab({
-    id: `objects:${connectionId}:${database ?? ""}:${schema ?? ""}`,
-    kind: "objects",
-    title: `${label}`,
-    connectionId,
-    database: database ?? undefined,
-    schema: schema ?? undefined,
-    objectKind: kind,
-  });
+  activeConnectionId.set(connectionId);
+  if (database !== undefined) activeDatabase.set(database);
+  if (schema !== undefined) activeSchema.set(schema);
+  focusObjectsTab(kind);
 }
 
 export function openDesignerTab(

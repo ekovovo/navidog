@@ -9,6 +9,7 @@ import {
   DrawerSheet,
   Icon,
   IconButton,
+  LoadingIndicator,
   ModalDialog,
   Select,
   Separator,
@@ -262,12 +263,14 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   const pendingChangeCount = () => buildRowChanges().length;
 
-  // Keep workspace tab dirty flag and status bar synchronized
+  // Keep workspace tab dirty flag and status bar synchronized (no-op guarded)
   effect(() => {
     const count = pendingChangeCount();
     updateWorkspaceTab(props.tab.id, { dirty: count > 0 });
     if (activeTabId() === props.tab.id) {
-      statusInfo.update((prev) => ({ ...prev, pendingChanges: count }));
+      statusInfo.update((prev) =>
+        prev.pendingChanges === count ? prev : { ...prev, pendingChanges: count },
+      );
     }
   });
 
@@ -317,6 +320,35 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         cells: cols.map(() => ({ type: "null" })),
       },
     ]);
+  };
+
+  const duplicateRowAt = (rowIdx: number) => {
+    const src = mergedRows()[rowIdx];
+    if (!src) return;
+    insertedRows.update((list) => [
+      ...list,
+      {
+        tempId: nextInsertId++,
+        cells: src.map((c) => ({ ...c })),
+      },
+    ]);
+  };
+
+  const deleteRowsByIndex = (indices: number[]) => {
+    const baseLen = pageData()?.rows.length ?? 0;
+    const baseToDelete = new Set(deletedBaseRows());
+    const insToDelete = new Set<number>();
+    for (const r of indices) {
+      if (r < baseLen) {
+        baseToDelete.add(r);
+      } else {
+        insToDelete.add(r - baseLen);
+      }
+    }
+    deletedBaseRows.set(baseToDelete);
+    if (insToDelete.size > 0) {
+      insertedRows.update((list) => list.filter((_, idx) => !insToDelete.has(idx)));
+    }
   };
 
   const deleteSelectedRows = () => {
@@ -473,47 +505,29 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     return (pageData()?.rows.length ?? 0) >= pageSize();
   };
 
+  const liveSqlPreview = () => {
+    const scope = props.tab.schema || props.tab.database;
+    const qualified = scope ? `"${scope}"."${tableName()}"` : `"${tableName()}"`;
+    const where = appliedRawWhere().trim() ? ` WHERE ${appliedRawWhere().trim()}` : "";
+    const offset = Math.max(0, (page() - 1) * pageSize());
+    return `SELECT * FROM ${qualified}${where} LIMIT ${offset}, ${pageSize()}`;
+  };
+
   return (
     <View class="flex-1 bg-background" testID="table-viewer">
-      {/* Primary table toolbar */}
-      <View class="flex-row items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-1.5">
+      {/* Compact top bar: table identity, filter toggle, design table, loading state */}
+      <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-3 py-1.5">
         <View class="flex-row items-center gap-1.5">
           <Icon name={isView() ? "eye" : "table"} size={14} tone="primary" />
           <Text class="text-xs font-semibold text-foreground">{tableName()}</Text>
           <If when={props.tab.schema}>
             {(s) => <Badge label={s()} tone="neutral" />}
           </If>
-          <Separator vertical class="mx-1 h-4" />
-          <IconButton
-            icon="refresh"
-            size="sm"
-            accessibilityLabel={t("common.refresh")}
-            tooltip={t("common.refresh")}
-            onPress={() => void loadPage()}
-          />
-          <If when={!isView()}>
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="plus"
-              label={t("grid.add_row")}
-              onPress={addNewRow}
-            />
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="trash"
-              label={t("grid.delete_rows")}
-              disabled={selectedRows().length === 0}
-              onPress={deleteSelectedRows}
-            />
-            <Button
-              size="xs"
-              variant="ghost"
-              label={t("grid.set_null")}
-              disabled={gridSelection()?.row == null || gridSelection()?.column == null}
-              onPress={setSelectedCellNull}
-            />
+          <If when={loading()}>
+            <LoadingIndicator label={t("app.loading")} class="ml-1" />
+          </If>
+          <If when={applying()}>
+            <LoadingIndicator label={t("app.saving")} class="ml-1" />
           </If>
         </View>
 
@@ -683,31 +697,75 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
           selectedRows.set(multi);
         }}
         onInspectCell={openValueDrawer}
+        onInsertRow={canEdit() ? addNewRow : undefined}
+        onDuplicateRow={canEdit() ? duplicateRowAt : undefined}
+        onDeleteRows={canEdit() ? deleteRowsByIndex : undefined}
       />
 
-      {/* Staged Changes Bar */}
-      <If when={pendingChangeCount() > 0}>
-        <View class="flex-row items-center justify-between border-t border-warning/40 bg-warning/10 px-3 py-1.5">
-          <View class="flex-row items-center gap-2">
-            <Badge label={t("grid.pending_changes_banner", { count: pendingChangeCount() })} tone="warning" />
-          </View>
-          <View class="flex-row items-center gap-1.5">
-            <Button size="xs" variant="ghost" label={t("grid.discard_changes")} onPress={discardChanges} />
-            <Button size="xs" variant="outline" label={t("common.preview_sql")} onPress={openSqlPreview} />
-            <Button
+      {/* Navicat-style Bottom Action + Live SQL + Pagination Footer */}
+      <View class="flex-row items-center justify-between gap-2 border-t border-hairline bg-surface-subtle px-2.5 py-1">
+        {/* Left: Row actions (+, -, apply ✓, discard ✕, preview SQL, reload ↻) */}
+        <View class="flex-row items-center gap-0.5">
+          <If when={!isView()}>
+            <IconButton
+              icon="plus"
               size="xs"
-              variant="primary"
-              busy={applying()}
-              label={t("grid.apply_changes")}
+              accessibilityLabel={t("grid.add_row")}
+              tooltip={t("grid.add_row")}
+              onPress={addNewRow}
+            />
+            <IconButton
+              icon="trash"
+              size="xs"
+              disabled={selectedRows().length === 0}
+              accessibilityLabel={t("grid.delete_rows")}
+              tooltip={t("grid.delete_rows")}
+              onPress={deleteSelectedRows}
+            />
+            <Separator vertical class="mx-1 h-3.5" />
+            <IconButton
+              icon="check"
+              size="xs"
+              disabled={pendingChangeCount() === 0 || applying()}
+              accessibilityLabel={t("grid.apply_changes")}
+              tooltip={t("grid.apply_changes")}
               onPress={() => void applyStagedChanges()}
             />
-          </View>
+            <IconButton
+              icon="x"
+              size="xs"
+              disabled={pendingChangeCount() === 0 || applying()}
+              accessibilityLabel={t("grid.discard_changes")}
+              tooltip={t("grid.discard_changes")}
+              onPress={discardChanges}
+            />
+            <If when={pendingChangeCount() > 0}>
+              <Button
+                size="xs"
+                variant="ghost"
+                label={`${t("common.preview_sql")} (${pendingChangeCount()})`}
+                onPress={openSqlPreview}
+              />
+            </If>
+            <Separator vertical class="mx-1 h-3.5" />
+          </If>
+          <IconButton
+            icon="refresh"
+            size="xs"
+            disabled={loading()}
+            accessibilityLabel={t("common.refresh")}
+            tooltip={t("common.refresh")}
+            onPress={() => void loadPage()}
+          />
         </View>
-      </If>
 
-      {/* Pagination Footer */}
-      <View class="flex-row items-center justify-between border-t border-border bg-surface-subtle px-3 py-1">
-        <View class="flex-row items-center gap-2">
+        {/* Center: Live SQL preview (Navicat style) */}
+        <Text class="min-w-0 flex-1 truncate px-2 text-center font-mono text-[10.5px] text-muted-foreground">
+          {liveSqlPreview()}
+        </Text>
+
+        {/* Right: Pagination + page size + elapsed time */}
+        <View class="flex-row items-center gap-1.5">
           <IconButton
             icon="chevron-left"
             size="xs"
@@ -736,14 +794,6 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
             accessibilityLabel={t("grid.next_page")}
             onPress={() => page.update((p) => p + 1)}
           />
-        </View>
-
-        <View class="flex-row items-center gap-2">
-          <If when={pageData()?.elapsedMs != null}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {t("shell.status_elapsed", { ms: pageData()!.elapsedMs })}
-            </Text>
-          </If>
           <Select
             value={String(pageSize())}
             options={PAGE_SIZE_OPTIONS}
@@ -753,6 +803,11 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
             }}
             accessibilityLabel="Page size"
           />
+          <If when={pageData()?.elapsedMs != null}>
+            <Text class="font-mono text-[10.5px] text-muted-foreground">
+              {t("shell.status_elapsed", { ms: pageData()!.elapsedMs })}
+            </Text>
+          </If>
         </View>
       </View>
 

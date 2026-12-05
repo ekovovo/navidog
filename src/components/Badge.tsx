@@ -1,4 +1,5 @@
 import { Text, View, type JSX } from "nsh";
+import { Progress } from "nsh/base";
 import { NavidogMark } from "../theme/Mascot";
 
 export type BadgeTone = "neutral" | "primary" | "success" | "warning" | "danger" | "pk" | "fk";
@@ -29,16 +30,51 @@ export function Badge(props: BadgeProps) {
   );
 }
 
-/** Hairline horizontal or vertical divider. */
+/** Hairline horizontal or vertical divider (centered cleanly inside flex rows). */
 export function Separator(props: { vertical?: boolean; class?: string }) {
   return (
     <View
       class={
         props.vertical
-          ? `w-px self-stretch bg-border ${props.class ?? ""}`
-          : `h-px w-full bg-border ${props.class ?? ""}`
+          ? `h-4 w-px self-center bg-border/80 ${props.class ?? ""}`
+          : `h-px w-full bg-border/80 ${props.class ?? ""}`
       }
     />
+  );
+}
+
+/** Compact inline macOS loading indicator (indeterminate progress bar + optional label). */
+export function LoadingIndicator(props: { label?: string; class?: string }) {
+  return (
+    <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}>
+      <Progress
+        indeterminate
+        class="h-1 w-14 overflow-hidden rounded-full bg-muted"
+        accessibilityLabel={props.label ?? "Loading"}
+      />
+      <If when={props.label}>
+        {(lbl) => <Text class="text-[11px] text-muted-foreground">{lbl()}</Text>}
+      </If>
+    </View>
+  );
+}
+
+/** Centered translucent loading veil for data tables, inspectors, and panels. */
+export function LoadingOverlay(props: { label?: string }) {
+  return (
+    <View class="flex-1 items-center justify-center bg-background/70 p-6">
+      <View
+        class="flex-row items-center gap-2.5 border border-border bg-card px-3.5 py-2 shadow-sm"
+        style={{ borderRadius: 10, borderCurve: "continuous" }}
+      >
+        <Progress
+          indeterminate
+          class="h-1.5 w-16 overflow-hidden rounded-full bg-muted"
+          accessibilityLabel={props.label ?? "Loading"}
+        />
+        <Text class="text-xs font-medium text-foreground">{props.label ?? "Loading…"}</Text>
+      </View>
+    </View>
   );
 }
 

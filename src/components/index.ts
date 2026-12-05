@@ -34,7 +34,16 @@ export {
   type DropdownMenuProps,
 } from "./Menu";
 export { DrawerSheet, Popover, type AppPopoverProps, type DrawerSheetProps } from "./Overlay";
-export { Badge, EmptyState, Separator, type BadgeProps, type BadgeTone, type EmptyStateProps } from "./Badge";
+export {
+  Badge,
+  EmptyState,
+  LoadingIndicator,
+  LoadingOverlay,
+  Separator,
+  type BadgeProps,
+  type BadgeTone,
+  type EmptyStateProps,
+} from "./Badge";
 export { NavTree, type NavTreeProps } from "./Tree";
 export { CodeEditor, type CodeEditorProps } from "./CodeEditor";
 export { DockWorkspace, type DockWorkspaceProps } from "./DockWorkspace";

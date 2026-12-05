@@ -3,6 +3,10 @@ app:
   tagline: 原生多引擎数据库工作台，支持 MySQL、PostgreSQL 与 SQLite
   ready: 就绪
   loading: 加载中…
+  connecting: 正在连接…
+  running: 正在执行查询…
+  saving: 正在保存更改…
+  objects_tab: 对象
   no_connection: 未选择连接
   welcome_title: 欢迎使用 Navidog
   welcome_subtitle: 连接到 MySQL、PostgreSQL 或 SQLite，高效浏览对象、编辑数据与执行 SQL 查询。
@@ -22,6 +26,9 @@ menu:
   new_table: 新建表…
   refresh: 刷新
   close_tab: 关闭标签页
+  close_other_tabs: 关闭其他标签页
+  close_all_tabs: 关闭全部标签页
+  duplicate_tab: 复制标签页
   settings: 偏好设置…
   check_updates: 检查更新…
   about: 关于 Navidog
@@ -137,6 +144,20 @@ settings:
   update_dev_notice: 开发运行模式下不执行自动更新检查。
   update_failed: "检查更新失败：%{error}"
   version_label: 版本 %{version} (Build %{build})
+
+ctx:
+  copy_name: 复制名称
+  copy_select: 复制 SELECT 语句
+  copy_ddl: 复制 DDL
+  edit_cell: 编辑单元格
+  insert_row: 插入新行
+  duplicate_row: 复制当前行
+  delete_selected_rows: 删除选中行
+  new_group: 新建分组…
+  duplicate_connection: 复制连接
+  drop_object: 删除对象
+  empty_table: 清空表数据
+  copy_cell: 复制单元格
 
 security:
   title: 凭据主密钥加密

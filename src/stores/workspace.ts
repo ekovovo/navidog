@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { signal, Storage } from "nsh";
 import type { DockAreaLayout, DockNode } from "nsh/base";
 import { animatePanelLayout } from "../theme/motion";
 
@@ -10,6 +10,14 @@ export type WorkspaceTabKind =
   | "object-designer"
   | "maintenance";
 
+export type ObjectCategoryKind =
+  | "table"
+  | "view"
+  | "function"
+  | "procedure"
+  | "trigger"
+  | "event";
+
 export interface WorkspaceTab {
   id: string;
   kind: WorkspaceTabKind;
@@ -18,9 +26,9 @@ export interface WorkspaceTab {
   database?: string;
   schema?: string;
   objectName?: string;
-  objectKind?: "table" | "view" | "function" | "procedure" | "trigger" | "event";
+  objectKind?: ObjectCategoryKind;
   dirty?: boolean;
-  /** Optional initial SQL for query tabs or object designer tabs. */
+  /** Optional initial or draft SQL for query tabs or object designer tabs. */
   initialSql?: string;
 }
 
@@ -59,6 +67,10 @@ export interface StatusInfo {
 
 export const NAVIGATOR_PANEL_ID = "__navigator__";
 export const INSPECTOR_PANEL_ID = "__inspector__";
+/** Pinned Navicat-style Objects home tab in the center workspace. */
+export const OBJECTS_HOME_TAB_ID = "__objects__";
+
+const WORKSPACE_STORAGE_KEY = "navidog.workspace.v1";
 
 export function createDefaultDockLayout(): DockAreaLayout {
   return {
@@ -66,17 +78,17 @@ export function createDefaultDockLayout(): DockAreaLayout {
       type: "split",
       id: 1,
       axis: "horizontal",
-      children: [{ type: "tabs", id: 2, panels: [], activeIndex: 0 }],
+      children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
     },
     left: {
       layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 256,
+      size: 252,
       open: true,
       collapsible: true,
     },
     right: {
       layout: { type: "tabs", id: 20, panels: [INSPECTOR_PANEL_ID], activeIndex: 0 },
-      size: 290,
+      size: 280,
       open: true,
       collapsible: true,
     },
@@ -85,7 +97,8 @@ export function createDefaultDockLayout(): DockAreaLayout {
 
 export const dockLayout = signal<DockAreaLayout>(createDefaultDockLayout());
 export const tabsById = signal<Record<string, WorkspaceTab>>({});
-export const activeTabId = signal<string | null>(null);
+export const activeTabId = signal<string | null>(OBJECTS_HOME_TAB_ID);
+export const activeObjectCategory = signal<ObjectCategoryKind>("table");
 export const inspectorTarget = signal<InspectorTarget | null>(null);
 export const statusInfo = signal<StatusInfo>({});
 
@@ -98,6 +111,116 @@ export const connectionDialogState = signal<{ open: boolean; editId?: string | n
   open: false,
   editId: null,
 });
+
+interface PersistedWorkspace {
+  layout: DockAreaLayout;
+  tabs: Record<string, WorkspaceTab>;
+  activeTabId: string | null;
+  activeObjectCategory: ObjectCategoryKind;
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let workspaceHydrated = false;
+
+/** Debounced persistence of open tabs, query drafts, active tab, and dock layout. */
+export function scheduleWorkspacePersist(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const payload: PersistedWorkspace = {
+      layout: dockLayout(),
+      tabs: tabsById(),
+      activeTabId: activeTabId(),
+      activeObjectCategory: activeObjectCategory(),
+    };
+    void Storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+  }, 200);
+}
+
+function sanitizeCenterNode(node: DockNode, validIds: Set<string>): DockNode {
+  if (node.type === "tabs") {
+    const panels = node.panels.filter((id) => id === OBJECTS_HOME_TAB_ID || validIds.has(id));
+    const activeIndex = Math.max(0, Math.min(node.activeIndex ?? 0, Math.max(0, panels.length - 1)));
+    return { ...node, panels, activeIndex };
+  }
+  return {
+    ...node,
+    children: node.children.map((c) => sanitizeCenterNode(c, validIds)),
+  };
+}
+
+function ensureObjectsTabInCenter(node: DockNode): DockNode {
+  const existing = collectPanelIds(node);
+  if (existing.includes(OBJECTS_HOME_TAB_ID)) return node;
+  if (node.type === "tabs") {
+    return { ...node, panels: [OBJECTS_HOME_TAB_ID, ...node.panels], activeIndex: 0 };
+  }
+  if (node.children.length === 0) {
+    return {
+      ...node,
+      children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
+    };
+  }
+  return {
+    ...node,
+    children: node.children.map((child, idx) => (idx === 0 ? ensureObjectsTabInCenter(child) : child)),
+  };
+}
+
+/** Hydrates saved dock layout, open tabs, and active tab on app startup. */
+export async function hydrateWorkspace(): Promise<void> {
+  if (workspaceHydrated) return;
+  workspaceHydrated = true;
+  try {
+    const raw = await Storage.getItem(WORKSPACE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
+    const restoredTabs: Record<string, WorkspaceTab> = {};
+    if (parsed.tabs && typeof parsed.tabs === "object") {
+      for (const [id, tab] of Object.entries(parsed.tabs)) {
+        if (tab && typeof tab === "object" && typeof tab.id === "string" && typeof tab.kind === "string") {
+          restoredTabs[id] = { ...tab, dirty: false };
+        }
+      }
+    }
+    const validIds = new Set(Object.keys(restoredTabs));
+    tabsById.set(restoredTabs);
+
+    if (parsed.layout && parsed.layout.center) {
+      const cleanCenter = ensureObjectsTabInCenter(
+        sanitizeCenterNode(parsed.layout.center, validIds),
+      );
+      const defaults = createDefaultDockLayout();
+      dockLayout.set({
+        center: cleanCenter,
+        left: parsed.layout.left
+          ? { ...defaults.left!, ...parsed.layout.left, layout: defaults.left!.layout }
+          : defaults.left,
+        right: parsed.layout.right
+          ? { ...defaults.right!, ...parsed.layout.right, layout: defaults.right!.layout }
+          : defaults.right,
+      });
+    }
+    if (parsed.activeObjectCategory) {
+      activeObjectCategory.set(parsed.activeObjectCategory);
+    }
+    if (
+      parsed.activeTabId &&
+      (parsed.activeTabId === OBJECTS_HOME_TAB_ID || validIds.has(parsed.activeTabId))
+    ) {
+      activeTabId.set(parsed.activeTabId);
+    } else {
+      activeTabId.set(OBJECTS_HOME_TAB_ID);
+    }
+  } catch {
+    // Keep clean default layout if storage is empty or malformed.
+  }
+}
+
+export function setDockLayoutPersisted(layout: DockAreaLayout): void {
+  dockLayout.set(layout);
+  scheduleWorkspacePersist();
+}
 
 function insertPanelIntoCenter(node: DockNode, panelId: string): { node: DockNode; inserted: boolean } {
   if (node.type === "tabs") {
@@ -148,7 +271,7 @@ function removePanelFromCenter(node: DockNode, panelId: string): DockNode {
     const idx = node.panels.indexOf(panelId);
     if (idx < 0) return node;
     const panels = node.panels.filter((id) => id !== panelId);
-    const activeIndex = Math.max(0, Math.min(node.activeIndex ?? 0, panels.length - 1));
+    const activeIndex = Math.max(0, Math.min(node.activeIndex ?? 0, Math.max(0, panels.length - 1)));
     return { ...node, panels, activeIndex };
   }
   return {
@@ -160,6 +283,18 @@ function removePanelFromCenter(node: DockNode, panelId: string): DockNode {
 function collectPanelIds(node: DockNode): string[] {
   if (node.type === "tabs") return node.panels;
   return node.children.flatMap(collectPanelIds);
+}
+
+/** Focuses the pinned Navicat-style Objects home tab and optionally switches its category. */
+export function focusObjectsTab(category?: ObjectCategoryKind): void {
+  if (category) activeObjectCategory.set(category);
+  dockLayout.update((layout) => {
+    const withObjects = ensureObjectsTabInCenter(layout.center);
+    const focused = focusExistingPanel(withObjects, OBJECTS_HOME_TAB_ID);
+    return { ...layout, center: focused.node };
+  });
+  activeTabId.set(OBJECTS_HOME_TAB_ID);
+  scheduleWorkspacePersist();
 }
 
 /** Opens a workspace tab (focuses if a tab with the same id already exists). */
@@ -174,30 +309,79 @@ export function openWorkspaceTab(tab: WorkspaceTab): void {
     return { ...layout, center: inserted.node };
   });
   activeTabId.set(tab.id);
+  scheduleWorkspacePersist();
 }
 
+/** Updates fields of an existing workspace tab (no-op if unchanged, preventing reactive churn). */
 export function updateWorkspaceTab(tabId: string, patch: Partial<WorkspaceTab>): void {
+  let changed = false;
   tabsById.update((map) => {
     const existing = map[tabId];
     if (!existing) return map;
+    for (const key of Object.keys(patch) as Array<keyof WorkspaceTab>) {
+      if (existing[key] !== patch[key]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return map;
     return { ...map, [tabId]: { ...existing, ...patch } };
   });
+  if (changed) scheduleWorkspacePersist();
 }
 
 export function closeWorkspaceTab(tabId: string): void {
+  if (tabId === OBJECTS_HOME_TAB_ID) return;
   dockLayout.update((layout) => ({
     ...layout,
-    center: removePanelFromCenter(layout.center, tabId),
+    center: ensureObjectsTabInCenter(removePanelFromCenter(layout.center, tabId)),
   }));
   tabsById.update((map) => {
+    if (!(tabId in map)) return map;
     const next = { ...map };
     delete next[tabId];
     return next;
   });
   const remaining = collectPanelIds(dockLayout().center);
   if (activeTabId() === tabId) {
-    activeTabId.set(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+    activeTabId.set(remaining.length > 0 ? remaining[remaining.length - 1] : OBJECTS_HOME_TAB_ID);
   }
+  scheduleWorkspacePersist();
+}
+
+export function closeOtherWorkspaceTabs(keepId: string): void {
+  const allIds = collectPanelIds(dockLayout().center);
+  for (const id of allIds) {
+    if (id !== keepId && id !== OBJECTS_HOME_TAB_ID) {
+      closeWorkspaceTab(id);
+    }
+  }
+  dockLayout.update((layout) => ({
+    ...layout,
+    center: focusExistingPanel(layout.center, keepId).node,
+  }));
+  activeTabId.set(keepId);
+  scheduleWorkspacePersist();
+}
+
+export function closeAllWorkspaceTabs(): void {
+  const allIds = collectPanelIds(dockLayout().center);
+  for (const id of allIds) {
+    if (id !== OBJECTS_HOME_TAB_ID) {
+      closeWorkspaceTab(id);
+    }
+  }
+  focusObjectsTab();
+}
+
+export function duplicateWorkspaceTab(tabId: string): void {
+  const src = tabsById()[tabId];
+  if (!src) return;
+  openWorkspaceTab({
+    ...src,
+    id: `${src.kind}:${Date.now()}`,
+    dirty: false,
+  });
 }
 
 export function cycleWorkspaceTab(delta: 1 | -1): void {
@@ -212,6 +396,7 @@ export function cycleWorkspaceTab(delta: 1 | -1): void {
     center: focusExistingPanel(layout.center, nextId).node,
   }));
   activeTabId.set(nextId);
+  scheduleWorkspacePersist();
 }
 
 export function isSidebarOpen(): boolean {
@@ -229,12 +414,13 @@ export function toggleSidebar(): void {
     left: {
       ...(layout.left ?? {
         layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-        size: 256,
+        size: 252,
         collapsible: true,
       }),
       open: layout.left?.open === false,
     },
   }));
+  scheduleWorkspacePersist();
 }
 
 export function toggleInspector(): void {
@@ -244,12 +430,13 @@ export function toggleInspector(): void {
     right: {
       ...(layout.right ?? {
         layout: { type: "tabs", id: 20, panels: [INSPECTOR_PANEL_ID], activeIndex: 0 },
-        size: 290,
+        size: 280,
         collapsible: true,
       }),
       open: layout.right?.open === false,
     },
   }));
+  scheduleWorkspacePersist();
 }
 
 export function openSettings(tab: "general" | "editor" | "security" | "updates" | "about" = "general"): void {

@@ -1,6 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Button, CodeEditor, Icon, IconButton } from "../../components";
+import { Badge, Button, CodeEditor, Icon, IconButton, LoadingIndicator } from "../../components";
 import { nativeApi, type Dialect, type ObjectKind } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { connections, refreshAllObjects } from "../../stores/connections";
@@ -113,6 +113,12 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
           <Text class="text-xs font-semibold text-foreground">{props.tab.title}</Text>
           <Badge label={kind().toUpperCase()} tone="primary" />
           <Badge label={dialect().toUpperCase()} tone="neutral" />
+          <If when={loading()}>
+            <LoadingIndicator label={t("app.loading")} />
+          </If>
+          <If when={applying()}>
+            <LoadingIndicator label={t("app.saving")} />
+          </If>
         </View>
         <View class="flex-row items-center gap-1.5">
           <Button

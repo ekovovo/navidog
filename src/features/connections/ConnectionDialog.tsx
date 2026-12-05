@@ -81,6 +81,7 @@ export function ConnectionDialog() {
   const uriInput = signal("");
   const tab = signal<ConnectionTab>("general");
   const testing = signal(false);
+  const saving = signal(false);
   const testResult = signal<{ ok: boolean; message: string } | null>(null);
   const formError = signal<string | null>(null);
 
@@ -172,6 +173,7 @@ export function ConnectionDialog() {
           ? cur.sqlitePath || "SQLite"
           : `${cur.dialect}@${cur.host}:${cur.port}`;
     }
+    saving.set(true);
     try {
       const isEditing = Boolean(connectionDialogState().editId);
       const saved = saveConnectionConfig(cur, dbPassword() || null, sshSecret() || null);
@@ -191,6 +193,8 @@ export function ConnectionDialog() {
         return;
       }
       formError.set(msg);
+    } finally {
+      saving.set(false);
     }
   };
 
@@ -581,7 +585,7 @@ export function ConnectionDialog() {
       />
       <View class="flex-row items-center gap-2">
         <Button variant="outline" size="sm" label={t("common.cancel")} onPress={closeConnectionDialog} />
-        <Button variant="primary" size="sm" label={t("common.save")} onPress={() => void handleSave()} />
+        <Button variant="primary" size="sm" busy={saving()} label={t("common.save")} onPress={() => void handleSave()} />
       </View>
     </View>
   );

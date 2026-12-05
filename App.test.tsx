@@ -4,9 +4,10 @@ function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
 }
 
-test("renders unified macOS shell, opens native Settings window with Security & Updates tabs", async () => {
+test("renders Navicat-aligned shell with pinned Objects tab and opens native Settings window", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
+  await app.waitFor("Objects");
   assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
 
   // Open Settings from toolbar button -> opens native secondary <Window id="settings">
@@ -16,11 +17,10 @@ test("renders unified macOS shell, opens native Settings window with Security & 
   await app.waitFor("Appearance");
   await app.waitFor("Accent Color");
 
-  // Switch to Security tab and verify Single Master Key / Master Password encryption controls
+  // Switch to Security tab and verify single master-key encryption controls
   await app.press("Security");
   await app.waitFor("PASSWORD ENCRYPTION");
-  await app.waitFor("Single Machine Key (Keychain)");
-  await app.waitFor("Set Master Password");
+  await app.waitFor("Encryption Mode");
 
   // Switch to Updates tab and verify Stable/Nightly channel controls
   await app.press("Updates");
@@ -60,7 +60,7 @@ test("centers Command Palette and switches theme and language", async () => {
   await app.waitFor("欢迎使用 Navidog");
 });
 
-test("opens New Connection in native secondary window and switches dialect tabs", async () => {
+test("opens New Connection in native secondary window without duplicate welcome buttons", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
@@ -76,11 +76,12 @@ test("opens New Connection in native secondary window and switches dialect tabs"
   await app.waitUntil(() => !app.windowIds().includes("connection-editor"));
 });
 
-test("opens SQL Query Workbench with editor, transactions, and result tabs", async () => {
+test("opens SQL Query Workbench without infinite loop and persists query tab", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
-  await app.press("New SQL Query");
+  // Click the single unified toolbar New Query button (must not freeze/throw infinite loop)
+  await app.press("New Query");
   await app.waitFor("id:query-workbench");
   await app.waitFor("Run All");
   await app.waitFor("Messages");

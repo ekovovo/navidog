@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { Clipboard, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -7,15 +7,22 @@ import {
   EmptyState,
   Field,
   Icon,
+  LoadingIndicator,
+  LoadingOverlay,
   ModalDialog,
   SearchInput,
   Switch,
   Tabs,
 } from "../../components";
+import { showContextMenu } from "../../lib/contextMenu";
 import { type ObjectKind, type ObjectSummary, nativeApi } from "../../lib/native";
 import {
+  activeConnectionId,
+  activeDatabase,
+  activeSchema,
   getConnectionById,
   inspectObject,
+  loadingScopes,
   objectsByScope,
   openDesignerTab,
   openMaintenanceTab,
@@ -24,14 +31,16 @@ import {
   refreshAllObjects,
   scopeKey,
 } from "../../stores/connections";
-import type { WorkspaceTab } from "../../stores/workspace";
+import { activeObjectCategory, type WorkspaceTab } from "../../stores/workspace";
 
 export interface ObjectListViewProps {
   tab: WorkspaceTab;
+  /** When true, syncs active category with the Navicat top toolbar (`activeObjectCategory`). */
+  syncedCategory?: boolean;
 }
 
 export function ObjectListView(props: ObjectListViewProps) {
-  const kind = signal<ObjectKind>(props.tab.objectKind ?? "table");
+  const localKind = signal<ObjectKind>(props.tab.objectKind ?? "table");
   const filter = signal("");
   const selectedName = signal<string | null>(null);
   const busy = signal(false);
@@ -44,13 +53,36 @@ export function ObjectListView(props: ObjectListViewProps) {
   const duplicateName = signal("");
   const duplicateWithData = signal(true);
 
-  const conn = () => getConnectionById(props.tab.connectionId);
-  const db = () => props.tab.database ?? null;
-  const schema = () => props.tab.schema ?? props.tab.database ?? null;
+  const kind = (): ObjectKind => (props.syncedCategory ? activeObjectCategory() : localKind());
+  const setKind = (next: ObjectKind) => {
+    if (props.syncedCategory) {
+      activeObjectCategory.set(next);
+    } else {
+      localKind.set(next);
+    }
+    selectedName.set(null);
+  };
+
+  const connId = () =>
+    props.syncedCategory
+      ? (activeConnectionId() ?? props.tab.connectionId)
+      : props.tab.connectionId;
+  const conn = () => getConnectionById(connId());
+  const db = () => (props.syncedCategory ? activeDatabase() : (props.tab.database ?? null));
+  const schema = () =>
+    props.syncedCategory
+      ? (activeSchema() ?? activeDatabase())
+      : (props.tab.schema ?? props.tab.database ?? null);
+
+  const isScopeLoading = () =>
+    busy() ||
+    Boolean(
+      loadingScopes()[`objs:${connId()}:${db() ?? ""}:${schema() ?? ""}`],
+    );
 
   const items = (): ObjectSummary[] => {
     const raw =
-      objectsByScope()[scopeKey(props.tab.connectionId, db(), schema(), kind())] ?? [];
+      objectsByScope()[scopeKey(connId(), db(), schema(), kind())] ?? [];
     const q = filter().trim().toLowerCase();
     return q ? raw.filter((o) => o.name.toLowerCase().includes(q)) : raw;
   };
@@ -60,15 +92,15 @@ export function ObjectListView(props: ObjectListViewProps) {
   const refresh = async () => {
     busy.set(true);
     errorMsg.set(null);
-    await refreshAllObjects(props.tab.connectionId, db(), schema());
+    await refreshAllObjects(connId(), db(), schema());
     busy.set(false);
   };
 
   const handleOpen = (obj: ObjectSummary) => {
     if (obj.kind === "table" || obj.kind === "view") {
-      openTableTab(props.tab.connectionId, obj.name, db(), schema());
+      openTableTab(connId(), obj.name, db(), schema());
     } else {
-      openDesignerTab(props.tab.connectionId, obj.kind, obj.name, db(), schema());
+      openDesignerTab(connId(), obj.kind, obj.name, db(), schema());
     }
   };
 
@@ -81,14 +113,14 @@ export function ObjectListView(props: ObjectListViewProps) {
     errorMsg.set(null);
     try {
       if (act === "drop") {
-        await nativeApi.dropObject(props.tab.connectionId, obj.kind, obj.name, db(), schema());
+        await nativeApi.dropObject(connId(), obj.kind, obj.name, db(), schema());
         selectedName.set(null);
       } else if (act === "truncate") {
-        await nativeApi.truncateTable(props.tab.connectionId, obj.name, db(), schema());
+        await nativeApi.truncateTable(connId(), obj.name, db(), schema());
       } else if (act === "empty") {
-        await nativeApi.emptyTable(props.tab.connectionId, obj.name, db(), schema());
+        await nativeApi.emptyTable(connId(), obj.name, db(), schema());
       }
-      await refreshAllObjects(props.tab.connectionId, db(), schema());
+      await refreshAllObjects(connId(), db(), schema());
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -105,7 +137,7 @@ export function ObjectListView(props: ObjectListViewProps) {
     errorMsg.set(null);
     try {
       await nativeApi.renameObject(
-        props.tab.connectionId,
+        connId(),
         obj.kind,
         obj.name,
         target,
@@ -113,7 +145,7 @@ export function ObjectListView(props: ObjectListViewProps) {
         schema(),
       );
       selectedName.set(target);
-      await refreshAllObjects(props.tab.connectionId, db(), schema());
+      await refreshAllObjects(connId(), db(), schema());
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -130,19 +162,114 @@ export function ObjectListView(props: ObjectListViewProps) {
     errorMsg.set(null);
     try {
       await nativeApi.duplicateTable(
-        props.tab.connectionId,
+        connId(),
         obj.name,
         target,
         duplicateWithData(),
         db(),
         schema(),
       );
-      await refreshAllObjects(props.tab.connectionId, db(), schema());
+      await refreshAllObjects(connId(), db(), schema());
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
       busy.set(false);
     }
+  };
+
+  const openRowContextMenu = (obj: ObjectSummary, pagePos: { x: number; y: number }) => {
+    selectedName.set(obj.name);
+    const isTable = obj.kind === "table";
+    const isTableOrView = obj.kind === "table" || obj.kind === "view";
+    const sc = schema();
+    showContextMenu(
+      [
+        isTableOrView
+          ? { label: t("navigator.action_open_table"), onSelect: () => handleOpen(obj) }
+          : null,
+        {
+          label: t("navigator.action_design_table"),
+          onSelect: () =>
+            openDesignerTab(connId(), obj.kind, obj.name, db(), schema()),
+        },
+        isTableOrView
+          ? {
+              label: t("menu.new_query"),
+              onSelect: () =>
+                openQueryTabForConnection(
+                  connId(),
+                  db(),
+                  `SELECT * FROM ${sc ? `"${sc}".` : ""}"${obj.name}" LIMIT 100;`,
+                ),
+            }
+          : null,
+        { type: "separator" },
+        {
+          label: t("ctx.copy_name"),
+          onSelect: () => void Clipboard.writeText(obj.name),
+        },
+        isTableOrView
+          ? {
+              label: t("ctx.copy_select"),
+              onSelect: () =>
+                void Clipboard.writeText(`SELECT * FROM ${sc ? `"${sc}".` : ""}"${obj.name}";`),
+            }
+          : null,
+        {
+          label: t("ctx.copy_ddl"),
+          onSelect: () => {
+            void nativeApi
+              .objectDdl(connId(), obj.kind, obj.name, db(), schema())
+              .then((sql) => Clipboard.writeText(sql));
+          },
+        },
+        { type: "separator" },
+        isTable
+          ? {
+              label: t("common.duplicate"),
+              onSelect: () => {
+                duplicateName.set(`${obj.name}_copy`);
+                duplicateWithData.set(true);
+                duplicateOpen.set(true);
+              },
+            }
+          : null,
+        {
+          label: t("common.rename"),
+          onSelect: () => {
+            renameValue.set(obj.name);
+            renameOpen.set(true);
+          },
+        },
+        isTable
+          ? {
+              label: t("navigator.action_maintain"),
+              onSelect: () => openMaintenanceTab(connId(), obj.name, db(), schema()),
+            }
+          : null,
+        isTable
+          ? {
+              label: t("navigator.action_truncate_table"),
+              destructive: true,
+              onSelect: () => confirmAction.set("truncate"),
+            }
+          : null,
+        isTable
+          ? {
+              label: t("ctx.empty_table"),
+              destructive: true,
+              onSelect: () => confirmAction.set("empty"),
+            }
+          : null,
+        { type: "separator" },
+        {
+          label: t("common.delete"),
+          destructive: true,
+          onSelect: () => confirmAction.set("drop"),
+        },
+      ],
+      pagePos,
+    );
   };
 
   const formatBytes = (bytes: number | null | undefined): string => {
@@ -172,28 +299,47 @@ export function ObjectListView(props: ObjectListViewProps) {
   };
 
   return (
-    <View class="flex-1 bg-background">
-      {/* Category tabs + filter bar */}
-      <View class="flex-row items-center justify-between border-b border-border bg-surface-subtle px-3 py-1.5">
-        <Tabs
-          value={kind()}
-          onChange={(v) => {
-            kind.set(v as ObjectKind);
-            selectedName.set(null);
-          }}
-          items={categoryTabs()}
-        />
-        <View class="w-56">
-          <SearchInput
-            value={filter()}
-            onChange={(v) => filter.set(v)}
-            placeholder={t("common.search")}
-          />
+    <View
+      class="flex-1 bg-background"
+      onContextMenu={(e) => {
+        showContextMenu(
+          [
+            {
+              label: t("common.add"),
+              onSelect: () =>
+                openDesignerTab(connId(), kind(), null, db(), schema()),
+            },
+            { label: t("common.refresh"), onSelect: () => void refresh() },
+          ],
+          e.pagePosition,
+        );
+      }}
+    >
+      {/* Category tabs (only for standalone object-list tabs; pinned Objects tab uses the top Navicat toolbar) */}
+      <If when={!props.syncedCategory}>
+        <View class="flex-row items-center justify-between border-b border-hairline bg-surface-subtle px-3 py-1.5">
+          <View class="flex-row items-center gap-2">
+            <Tabs
+              value={kind()}
+              onChange={(v) => setKind(v as ObjectKind)}
+              items={categoryTabs()}
+            />
+            <If when={isScopeLoading()}>
+              <LoadingIndicator label={t("app.loading")} />
+            </If>
+          </View>
+          <View class="w-56">
+            <SearchInput
+              value={filter()}
+              onChange={(v) => filter.set(v)}
+              placeholder={t("common.search")}
+            />
+          </View>
         </View>
-      </View>
+      </If>
 
-      {/* Action toolbar */}
-      <View class="flex-row items-center justify-between border-b border-border bg-background px-3 py-1.5">
+      {/* Focused object action toolbar (no duplicate New Query button) */}
+      <View class="flex-row items-center justify-between border-b border-hairline bg-surface-subtle/60 px-3 py-1.5">
         <View class="flex-row items-center gap-1.5">
           <Button
             variant="primary"
@@ -201,7 +347,7 @@ export function ObjectListView(props: ObjectListViewProps) {
             icon="plus"
             label={t("common.add")}
             onPress={() =>
-              openDesignerTab(props.tab.connectionId, kind(), null, db(), schema())
+              openDesignerTab(connId(), kind(), null, db(), schema())
             }
           />
           <Button
@@ -224,58 +370,10 @@ export function ObjectListView(props: ObjectListViewProps) {
             onPress={() => {
               const obj = selectedObj();
               if (obj) {
-                openDesignerTab(props.tab.connectionId, obj.kind, obj.name, db(), schema());
+                openDesignerTab(connId(), obj.kind, obj.name, db(), schema());
               }
             }}
           />
-          <If when={kind() === "table"}>
-            <View class="flex-row items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="xs"
-                icon="copy"
-                label={t("common.duplicate")}
-                disabled={!selectedObj()}
-                onPress={() => {
-                  const obj = selectedObj();
-                  if (!obj) return;
-                  duplicateName.set(`${obj.name}_copy`);
-                  duplicateWithData.set(true);
-                  duplicateOpen.set(true);
-                }}
-              />
-              <Button
-                variant="outline"
-                size="xs"
-                label={t("common.rename")}
-                disabled={!selectedObj()}
-                onPress={() => {
-                  const obj = selectedObj();
-                  if (!obj) return;
-                  renameValue.set(obj.name);
-                  renameOpen.set(true);
-                }}
-              />
-              <Button
-                variant="outline"
-                size="xs"
-                icon="wrench"
-                label={t("navigator.action_maintain")}
-                disabled={!selectedObj()}
-                onPress={() => {
-                  const obj = selectedObj();
-                  if (obj) openMaintenanceTab(props.tab.connectionId, obj.name, db(), schema());
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="xs"
-                label={t("navigator.action_truncate_table")}
-                disabled={!selectedObj()}
-                onPress={() => confirmAction.set("truncate")}
-              />
-            </View>
-          </If>
           <Button
             variant="ghost"
             size="xs"
@@ -284,21 +382,26 @@ export function ObjectListView(props: ObjectListViewProps) {
             disabled={!selectedObj()}
             onPress={() => confirmAction.set("drop")}
           />
+          <If when={props.syncedCategory && isScopeLoading()}>
+            <LoadingIndicator label={t("app.loading")} class="ml-1" />
+          </If>
         </View>
 
         <View class="flex-row items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="xs"
-            icon="terminal"
-            label={t("menu.new_query")}
-            onPress={() => openQueryTabForConnection(props.tab.connectionId, db())}
-          />
+          <If when={props.syncedCategory}>
+            <View class="w-48">
+              <SearchInput
+                value={filter()}
+                onChange={(v) => filter.set(v)}
+                placeholder={t("common.search")}
+              />
+            </View>
+          </If>
           <Button
             variant="ghost"
             size="xs"
             icon="refresh"
-            busy={busy()}
+            busy={isScopeLoading()}
             label={t("common.refresh")}
             onPress={() => void refresh()}
           />
@@ -314,7 +417,7 @@ export function ObjectListView(props: ObjectListViewProps) {
       </If>
 
       {/* Column header row */}
-      <View class="h-7 flex-row items-center border-b border-border bg-surface-subtle px-3">
+      <View class="h-7 flex-row items-center border-b border-hairline bg-surface-subtle px-3">
         <Text class="flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           {t("objects.col_name")}
         </Text>
@@ -332,22 +435,35 @@ export function ObjectListView(props: ObjectListViewProps) {
         </Text>
       </View>
 
+      {/* Loading overlay when fetching initial objects */}
+      <If when={isScopeLoading() && items().length === 0}>
+        <LoadingOverlay label={t("app.loading")} />
+      </If>
+
       {/* Object rows */}
       <If when={items().length > 0}>
         <Scroll class="flex-1">
           <Each of={items()} key={(o) => o.name}>
             {(obj) => {
               const isSelected = () => selectedName() === obj().name;
+              let lastTapMs = 0;
               return (
                 <View
-                  class={`h-8 flex-row items-center border-b border-border/60 px-3 transition-colors duration-100 hover:bg-accent/50 ${
-                    isSelected() ? "bg-primary/10" : "bg-background"
+                  class={`h-8 flex-row items-center border-b border-hairline/70 px-3 transition-colors duration-100 hover:bg-accent/50 ${
+                    isSelected() ? "bg-primary/12" : "bg-background"
                   }`}
                   onPress={() => {
                     const cur = obj();
+                    const now = Date.now();
+                    if (selectedName() === cur.name && now - lastTapMs < 380) {
+                      handleOpen(cur);
+                      lastTapMs = 0;
+                      return;
+                    }
+                    lastTapMs = now;
                     selectedName.set(cur.name);
                     void inspectObject(
-                      props.tab.connectionId,
+                      connId(),
                       db(),
                       schema(),
                       cur.kind,
@@ -355,6 +471,7 @@ export function ObjectListView(props: ObjectListViewProps) {
                       cur,
                     );
                   }}
+                  onContextMenu={(e) => openRowContextMenu(obj(), e.pagePosition)}
                 >
                   <View class="flex-1 flex-row items-center gap-2">
                     <Icon
@@ -387,22 +504,11 @@ export function ObjectListView(props: ObjectListViewProps) {
         </Scroll>
       </If>
 
-      <If when={items().length === 0}>
+      <If when={!isScopeLoading() && items().length === 0}>
         <EmptyState
           title={t("common.no_results")}
           description={`${conn()?.name ?? ""} · ${schema() ?? db() ?? ""}`}
           showMark
-          action={
-            <Button
-              variant="primary"
-              size="sm"
-              icon="plus"
-              label={t("navigator.action_new_table")}
-              onPress={() =>
-                openDesignerTab(props.tab.connectionId, kind(), null, db(), schema())
-              }
-            />
-          }
         />
       </If>
 
@@ -431,6 +537,7 @@ export function ObjectListView(props: ObjectListViewProps) {
         }
         cancelLabel={t("common.cancel")}
         destructive
+        busy={busy()}
       />
 
       {/* Rename modal */}
@@ -442,7 +549,7 @@ export function ObjectListView(props: ObjectListViewProps) {
         footer={
           <View class="flex-row items-center gap-2">
             <Button variant="outline" size="sm" label={t("common.cancel")} onPress={() => renameOpen.set(false)} />
-            <Button variant="primary" size="sm" label={t("common.save")} onPress={() => void handleRename()} />
+            <Button variant="primary" size="sm" busy={busy()} label={t("common.save")} onPress={() => void handleRename()} />
           </View>
         }
       >
@@ -463,7 +570,7 @@ export function ObjectListView(props: ObjectListViewProps) {
         footer={
           <View class="flex-row items-center gap-2">
             <Button variant="outline" size="sm" label={t("common.cancel")} onPress={() => duplicateOpen.set(false)} />
-            <Button variant="primary" size="sm" label={t("common.duplicate")} onPress={() => void handleDuplicate()} />
+            <Button variant="primary" size="sm" busy={busy()} label={t("common.duplicate")} onPress={() => void handleDuplicate()} />
           </View>
         }
       >

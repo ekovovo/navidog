@@ -3,6 +3,10 @@ app:
   tagline: Native database workbench for MySQL, PostgreSQL, and SQLite
   ready: Ready
   loading: Loading…
+  connecting: Connecting…
+  running: Executing query…
+  saving: Saving changes…
+  objects_tab: Objects
   no_connection: No connection selected
   welcome_title: Welcome to Navidog
   welcome_subtitle: Connect to MySQL, PostgreSQL, or SQLite to browse schemas, edit tables, and run SQL queries.
@@ -22,6 +26,9 @@ menu:
   new_table: New Table…
   refresh: Refresh
   close_tab: Close Tab
+  close_other_tabs: Close Other Tabs
+  close_all_tabs: Close All Tabs
+  duplicate_tab: Duplicate Tab
   settings: Settings…
   check_updates: Check for Updates…
   about: About Navidog
@@ -137,6 +144,20 @@ settings:
   update_dev_notice: Auto-updates are disabled in development runs.
   update_failed: "Update check failed: %{error}"
   version_label: Version %{version} (Build %{build})
+
+ctx:
+  copy_name: Copy Name
+  copy_select: Copy SELECT Statement
+  copy_ddl: Copy DDL
+  edit_cell: Edit Cell
+  insert_row: Insert Row
+  duplicate_row: Duplicate Row
+  delete_selected_rows: Delete Selected Row(s)
+  new_group: New Group…
+  duplicate_connection: Duplicate Connection
+  drop_object: Drop Object
+  empty_table: Empty Table
+  copy_cell: Copy Cell
 
 security:
   title: Password Encryption

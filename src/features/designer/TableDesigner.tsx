@@ -7,6 +7,7 @@ import {
   CodeEditor,
   Icon,
   IconButton,
+  LoadingIndicator,
   Select,
   Separator,
   Tabs,
@@ -369,6 +370,12 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
           <Badge label={dialect().toUpperCase()} tone="neutral" />
           <If when={diffPlan().requiresRebuild}>
             <Badge label="SQLite Rebuild" tone="warning" />
+          </If>
+          <If when={loading()}>
+            <LoadingIndicator label={t("app.loading")} />
+          </If>
+          <If when={saving()}>
+            <LoadingIndicator label={t("app.saving")} />
           </If>
         </View>
 

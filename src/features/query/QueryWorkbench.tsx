@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
 import type { EditorCompletionItem, EditorCompletionKind, EditorRef } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
@@ -8,6 +8,8 @@ import {
   DataGrid,
   Icon,
   IconButton,
+  LoadingIndicator,
+  LoadingOverlay,
   ModalDialog,
   ResizablePanel,
   ResizablePanelGroup,
@@ -18,6 +20,7 @@ import {
   TextInput,
   type TabOption,
 } from "../../components";
+import { showContextMenu } from "../../lib/contextMenu";
 import {
   nativeApi,
   type CompletionItem,
@@ -40,7 +43,12 @@ import {
   snippets,
 } from "../../stores/connections";
 import { settings } from "../../stores/settings";
-import { activeTabId, statusInfo, type WorkspaceTab } from "../../stores/workspace";
+import {
+  activeTabId,
+  statusInfo,
+  updateWorkspaceTab,
+  type WorkspaceTab,
+} from "../../stores/workspace";
 
 interface MessageLine {
   id: number;
@@ -80,6 +88,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const autoCommit = signal(settings().autoCommit);
   const inTransaction = signal(false);
   const running = signal(false);
+  const txBusy = signal(false);
 
   const results = signal<QueryResultSet[]>([]);
   const explainResult = signal<QueryResultSet | null>(null);
@@ -92,8 +101,10 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const snippetTitle = signal("");
   const snippetTags = signal("");
 
-  // Cached table -> columns map for SQL completion
-  const schemaColumnsCache = signal<Record<string, string[]>>({});
+  // Plain non-reactive completion cache (only read inside onCompletionRequest;
+  // keeping it non-reactive avoids read+write reactive loops inside effects).
+  const schemaColumnsCache: Record<string, string[]> = {};
+  const describedTables = new Set<string>();
 
   const currentConn = () => connections().find((c) => c.id === selectedConnId());
   const currentDialect = (): Dialect => currentConn()?.dialect ?? "sqlite";
@@ -128,25 +139,21 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const allNames = [...tableSummaries, ...viewSummaries].map((o) => o.name);
     if (allNames.length === 0) return;
 
-    const existing = schemaColumnsCache();
-    const nextMap: Record<string, string[]> = { ...existing };
     for (const name of allNames) {
-      if (!nextMap[name]) nextMap[name] = [];
+      if (!schemaColumnsCache[name]) schemaColumnsCache[name] = [];
     }
-    schemaColumnsCache.set(nextMap);
 
     // Lazily populate column lists for up to 24 tables in the active scope
     void Promise.all(
       allNames.slice(0, 24).map(async (tbl) => {
-        if ((schemaColumnsCache()[tbl]?.length ?? 0) > 0) return;
+        const cacheKey = `${connId}::${db ?? ""}::${schema ?? ""}::${tbl}`;
+        if (describedTables.has(cacheKey)) return;
+        describedTables.add(cacheKey);
         try {
           const meta = await nativeApi.describeTable(connId, tbl, db, schema);
-          schemaColumnsCache.update((prev) => ({
-            ...prev,
-            [tbl]: meta.columns.map((c) => c.name),
-          }));
+          schemaColumnsCache[tbl] = meta.columns.map((c) => c.name);
         } catch {
-          // Ignore individual describe errors
+          describedTables.delete(cacheKey);
         }
       }),
     );
@@ -293,6 +300,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const handleTx = async (action: "begin" | "commit" | "rollback") => {
     const connId = await ensureActiveConnection();
     if (!connId) return;
+    txBusy.set(true);
     try {
       if (action === "begin") {
         await nativeApi.beginTx(connId);
@@ -310,6 +318,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     } catch (err) {
       pushMessage("error", err instanceof Error ? err.message : String(err));
       bottomTab.set("messages");
+    } finally {
+      txBusy.set(false);
     }
   };
 
@@ -436,18 +446,22 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             />
           </If>
           <If when={running()}>
-            <Button
-              size="xs"
-              variant="danger"
-              icon="square"
-              label={t("query.cancel")}
-              onPress={cancelRunning}
-            />
+            <View class="flex-row items-center gap-2">
+              <Button
+                size="xs"
+                variant="danger"
+                icon="square"
+                label={t("query.cancel")}
+                onPress={cancelRunning}
+              />
+              <LoadingIndicator label={t("app.running")} />
+            </View>
           </If>
           <Button
             size="xs"
             variant="ghost"
             icon="zap"
+            disabled={running()}
             label={t("query.explain")}
             onPress={() => void runExplain()}
           />
@@ -482,12 +496,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
           <If when={!autoCommit()}>
             <View class="flex-row items-center gap-1">
               <If when={!inTransaction()}>
-                <Button size="xs" variant="outline" label={t("query.tx_begin")} onPress={() => void handleTx("begin")} />
+                <Button size="xs" variant="outline" busy={txBusy()} label={t("query.tx_begin")} onPress={() => void handleTx("begin")} />
               </If>
               <If when={inTransaction()}>
                 <Badge label="TX OPEN" tone="warning" />
-                <Button size="xs" variant="primary" label={t("query.tx_commit")} onPress={() => void handleTx("commit")} />
-                <Button size="xs" variant="danger" label={t("query.tx_rollback")} onPress={() => void handleTx("rollback")} />
+                <Button size="xs" variant="primary" busy={txBusy()} label={t("query.tx_commit")} onPress={() => void handleTx("commit")} />
+                <Button size="xs" variant="danger" busy={txBusy()} label={t("query.tx_rollback")} onPress={() => void handleTx("rollback")} />
               </If>
             </View>
           </If>
@@ -511,7 +525,64 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             placeholder="SELECT * FROM ..."
             completion
             completionTriggerCharacters={["."]}
-            onChange={({ value }) => sql.set(value)}
+            onChange={({ value }) => {
+              sql.set(value);
+              updateWorkspaceTab(props.tab.id, { initialSql: value });
+            }}
+            onContextMenu={(ev) => {
+              showContextMenu(
+                [
+                  {
+                    label: t("query.run"),
+                    shortcut: "mod+r",
+                    disabled: running(),
+                    onSelect: () => void runSql(false),
+                  },
+                  {
+                    label: t("query.run_all"),
+                    shortcut: "mod+shift+r",
+                    disabled: running(),
+                    onSelect: () => void runSql(true),
+                  },
+                  {
+                    label: t("query.explain"),
+                    disabled: running(),
+                    onSelect: () => void runExplain(),
+                  },
+                  { type: "separator" },
+                  {
+                    label: t("query.format"),
+                    onSelect: formatCurrentSql,
+                  },
+                  {
+                    label: t("query.new_snippet"),
+                    onSelect: () => snippetDialogOpen.set(true),
+                  },
+                  { type: "separator" },
+                  {
+                    label: t("common.copy"),
+                    onSelect: () => {
+                      if (editorRef) {
+                        void editorRef.selectedText().then((sel) => {
+                          void Clipboard.writeText(sel || sql());
+                        });
+                      } else {
+                        void Clipboard.writeText(sql());
+                      }
+                    },
+                  },
+                  {
+                    label: t("common.paste"),
+                    onSelect: () => {
+                      void Clipboard.readText().then((txt) => {
+                        if (txt) insertIntoEditor(txt);
+                      });
+                    },
+                  },
+                ],
+                { x: ev.x, y: ev.y },
+              );
+            }}
             onCompletionRequest={(req) => {
               if (!editorRef) return;
               try {
@@ -519,7 +590,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
                   currentDialect(),
                   sql(),
                   req.offset,
-                  schemaColumnsCache(),
+                  schemaColumnsCache,
                 );
                 const mapped: EditorCompletionItem[] = rawItems.map((item) => ({
                   label: item.label,
@@ -560,8 +631,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             </If>
           </View>
 
+          {/* Running overlay */}
+          <If when={running()}>
+            <LoadingOverlay label={t("app.running")} />
+          </If>
+
           {/* Result Set Grid */}
-          <If when={activeResultIndex() !== null}>
+          <If when={!running() && activeResultIndex() !== null}>
             {() => {
               const res = () => results()[activeResultIndex()!];
               return (
@@ -576,7 +652,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
           </If>
 
           {/* Messages tab */}
-          <If when={bottomTab() === "messages"}>
+          <If when={!running() && bottomTab() === "messages"}>
             <Scroll class="flex-1 p-3">
               <If when={messages().length === 0}>
                 <Text class="text-xs text-muted-foreground">{t("app.ready")}</Text>
@@ -617,7 +693,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
           </If>
 
           {/* EXPLAIN tab */}
-          <If when={bottomTab() === "explain"}>
+          <If when={!running() && bottomTab() === "explain"}>
             <If when={explainResult()}>
               {(exp) => (
                 <DataGrid
