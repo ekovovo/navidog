@@ -7,10 +7,10 @@ import {
   ConfirmDialog,
   Field,
   Icon,
-  IconButton,
   LoadingIndicator,
   ModalDialog,
   NavTree,
+  RefreshButton,
   SearchInput,
 } from "../../components";
 import {
@@ -28,9 +28,11 @@ import {
   objectsByScope,
   openDesignerTab,
   openObjectListTab,
+  openSavedQueryTab,
   openTableTab,
   refreshAllObjects,
   refreshDatabases,
+  renameSavedQueryFile,
   saveConnectionGroup,
   scopeKey,
   selectConnectionInspector,
@@ -47,6 +49,22 @@ export function NavigatorTree() {
     open: false,
     id: "",
     name: "",
+  });
+  const renameQueryModal = signal<{
+    open: boolean;
+    connectionId: string;
+    database: string;
+    schema?: string;
+    oldName: string;
+    newName: string;
+    error: string | null;
+  }>({
+    open: false,
+    connectionId: "",
+    database: "",
+    oldName: "",
+    newName: "",
+    error: null,
   });
   const pendingConfirm = signal<PendingConfirmAction | null>(null);
   const confirmBusy = signal(false);
@@ -137,6 +155,13 @@ export function NavigatorTree() {
       } else {
         openObjectListTab(meta.connectionId, activeDatabase(), activeSchema(), "table");
       }
+    } else if (meta.type === "saved-query") {
+      openSavedQueryTab(
+        meta.connectionId,
+        meta.database ?? "default",
+        meta.schema,
+        meta.name,
+      );
     } else if (meta.type === "object" && meta.kind) {
       if (meta.kind === "table" || meta.kind === "view") {
         openTableTab(meta.connectionId, meta.name, meta.database, meta.schema);
@@ -164,6 +189,16 @@ export function NavigatorTree() {
   const openMenu = (meta: NodeMeta | undefined, pos: { x: number; y: number }) =>
     showNavigatorContextMenu(meta, pos, {
       onOpenGroupModal: (id, name) => groupModal.set({ open: true, id, name }),
+      onOpenRenameQueryModal: (connectionId, database, schema, oldName) =>
+        renameQueryModal.set({
+          open: true,
+          connectionId,
+          database,
+          schema,
+          oldName,
+          newName: oldName,
+          error: null,
+        }),
       onRequestConfirm: (action) => pendingConfirm.set(action),
     });
 
@@ -227,7 +262,7 @@ export function NavigatorTree() {
                 <If when={!nodeBusy() && meta?.type === "connection" && Boolean(meta.connected)}>
                   <View class="size-1.5 rounded-full bg-success" />
                 </If>
-                <If when={meta?.type === "category" && (meta.count ?? 0) > 0}>
+                <If when={(meta?.type === "category" || meta?.type === "queries-category") && (meta.count ?? 0) > 0}>
                   <Badge label={String(meta?.count ?? 0)} tone="neutral" />
                 </If>
               </View>
@@ -253,8 +288,12 @@ export function NavigatorTree() {
           placeholder={t("navigator.search_placeholder")}
           class="flex-1"
         />
-        <IconButton
-          icon="refresh"
+        <RefreshButton
+          loading={(() => {
+            const cid = activeConnectionId();
+            if (!cid) return false;
+            return Boolean(connectingIds()[cid] || loadingScopes()[`dbs:${cid}`]);
+          })()}
           size="xs"
           accessibilityLabel={t("common.refresh")}
           tooltip={t("common.refresh")}
@@ -295,6 +334,52 @@ export function NavigatorTree() {
           value={groupModal().name}
           onChange={(name) => groupModal.update((g) => ({ ...g, name }))}
         />
+      </ModalDialog>
+
+      <ModalDialog
+        open={renameQueryModal().open}
+        onClose={() => renameQueryModal.update((m) => ({ ...m, open: false, error: null }))}
+        title={t("common.rename")}
+        size="sm"
+        footer={
+          <View class="flex-row items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              label={t("common.cancel")}
+              onPress={() => renameQueryModal.update((m) => ({ ...m, open: false, error: null }))}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              label={t("common.save")}
+              disabled={!renameQueryModal().newName.trim()}
+              onPress={() => {
+                const m = renameQueryModal();
+                try {
+                  renameSavedQueryFile(m.connectionId, m.database, m.schema, m.oldName, m.newName.trim());
+                  renameQueryModal.update((prev) => ({ ...prev, open: false, error: null }));
+                } catch (err) {
+                  renameQueryModal.update((prev) => ({
+                    ...prev,
+                    error: err instanceof Error ? err.message : String(err),
+                  }));
+                }
+              }}
+            />
+          </View>
+        }
+      >
+        <View class="gap-2">
+          <Field
+            label={t("query.save_name_label")}
+            value={renameQueryModal().newName}
+            onChange={(newName) => renameQueryModal.update((m) => ({ ...m, newName, error: null }))}
+          />
+          <If when={Boolean(renameQueryModal().error)}>
+            <Text class="text-xs text-destructive">{renameQueryModal().error}</Text>
+          </If>
+        </View>
       </ModalDialog>
 
       <ConfirmDialog

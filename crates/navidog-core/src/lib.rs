@@ -5,6 +5,7 @@ pub mod config;
 pub mod credentials;
 pub mod crypto;
 pub mod history;
+pub mod queries;
 pub mod uri;
 
 pub use config::{
@@ -14,4 +15,5 @@ pub use config::{
 pub use credentials::{CredentialKind, CredentialStore, KeyringStore, SecretVault, VaultStatus};
 pub use crypto::{CryptoError, CryptoMode, Key, Secret};
 pub use history::{SqlHistoryEntry, SqlSnippet};
+pub use queries::{QueryStore, SavedQueryFile};
 pub use uri::parse_connection_uri;

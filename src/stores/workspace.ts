@@ -28,6 +28,8 @@ export interface WorkspaceTab {
   objectName?: string;
   objectKind?: ObjectCategoryKind;
   dirty?: boolean;
+  /** Saved `.sql` file name under `profiles/<conn>/<db>[/<schema>]/<name>.sql` for query tabs. */
+  savedQueryName?: string | null;
   /** Optional initial or draft SQL for query tabs or object designer tabs. */
   initialSql?: string;
 }

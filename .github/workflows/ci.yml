@@ -11,7 +11,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: "0.8.1"
+  NSH_VERSION: "v0.8.1"
 
 jobs:
   check-and-test:
@@ -34,11 +34,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
 
-      - name: Install nsh CLI
+      - name: Install nsh CLI (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install nsh CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:LOCALAPPDATA\nsh\bin"
 
       - name: Rust workspace unit tests
         run: cargo test --workspace
@@ -59,6 +68,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
 
       - name: Start test database services
         run: docker compose up -d --wait

@@ -44,6 +44,14 @@ export {
   type BadgeTone,
   type EmptyStateProps,
 } from "./Badge";
+export {
+  HALF_TURN_MS,
+  RefreshButton,
+  SPIN_CYCLE_MS,
+  Spinner,
+  type RefreshButtonProps,
+  type SpinnerProps,
+} from "./Spinner";
 export { NavTree, type NavTreeProps } from "./Tree";
 export { CodeEditor, type CodeEditorProps } from "./CodeEditor";
 export { DockWorkspace, type DockWorkspaceProps } from "./DockWorkspace";

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use navidog_core::{
     ConfigStore, ConnectionConfig, ConnectionGroup, CredentialKind, CredentialStore, Dialect,
-    KeyringStore, SqlHistoryEntry, SqlSnippet, parse_connection_uri,
+    KeyringStore, QueryStore, SqlHistoryEntry, SqlSnippet, parse_connection_uri,
 };
 use navidog_db::{
     ConnectSecrets, Driver, MaintenanceAction, ObjectKind, RowChange, Session, TableMetadata,
@@ -390,6 +390,92 @@ impl NavidogConfig {
         snippets.retain(|s| s.id != id);
         store.save_snippets(&snippets).map_err(|e| e.to_string())?;
         Ok(snippets.len() < before)
+    }
+
+    /// Lists saved `.sql` query files under `profiles/<connection>/<database>[/<schema>]/`.
+    pub fn list_saved_queries(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+    ) -> Result<String, String> {
+        let store = QueryStore::new(app_data_root());
+        to_json(&store.list(&connection_id, &database, schema.as_deref()))
+    }
+
+    /// Reads the SQL contents of a saved `.sql` query file.
+    pub fn read_saved_query(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+        name: String,
+    ) -> Result<String, String> {
+        let store = QueryStore::new(app_data_root());
+        store
+            .read(&connection_id, &database, schema.as_deref(), &name)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Writes a `.sql` query file atomically under the connection's profile folder.
+    pub fn save_saved_query(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+        name: String,
+        sql: String,
+    ) -> Result<String, String> {
+        let store = QueryStore::new(app_data_root());
+        let saved = store
+            .write(&connection_id, &database, schema.as_deref(), &name, &sql)
+            .map_err(|e| e.to_string())?;
+        to_json(&saved)
+    }
+
+    /// Deletes a saved `.sql` query file.
+    pub fn delete_saved_query(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+        name: String,
+    ) -> Result<(), String> {
+        let store = QueryStore::new(app_data_root());
+        store
+            .delete(&connection_id, &database, schema.as_deref(), &name)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Renames a saved `.sql` query file in place.
+    pub fn rename_saved_query(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+        old_name: String,
+        new_name: String,
+    ) -> Result<String, String> {
+        let store = QueryStore::new(app_data_root());
+        let renamed = store
+            .rename(
+                &connection_id,
+                &database,
+                schema.as_deref(),
+                &old_name,
+                &new_name,
+            )
+            .map_err(|e| e.to_string())?;
+        to_json(&renamed)
+    }
+
+    /// Duplicates a saved `.sql` query file to `<name>_copyN.sql`.
+    pub fn duplicate_saved_query(
+        connection_id: String,
+        database: String,
+        schema: Option<String>,
+        name: String,
+    ) -> Result<String, String> {
+        let store = QueryStore::new(app_data_root());
+        let copy = store
+            .duplicate(&connection_id, &database, schema.as_deref(), &name)
+            .map_err(|e| e.to_string())?;
+        to_json(&copy)
     }
 }
 

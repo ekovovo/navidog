@@ -1,6 +1,8 @@
 import { Icon as SetIcon } from "nsh-icon";
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Check,
   ChevronDown,
@@ -27,6 +29,7 @@ import {
   LayoutGrid,
   Link,
   List,
+  LoaderCircle,
   Lock,
   LockOpen,
   Minus,
@@ -39,6 +42,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Server,
   Settings,
@@ -74,6 +78,10 @@ export type IconName =
   | "play"
   | "square"
   | "refresh"
+  | "loader"
+  | "save"
+  | "arrow-left"
+  | "arrow-right"
   | "settings"
   | "sidebar-left"
   | "sidebar-right"
@@ -130,6 +138,10 @@ const LUCIDE_MAP: Record<IconName, string> = {
   play: Play,
   square: Square,
   refresh: RefreshCw,
+  loader: LoaderCircle,
+  save: Save,
+  "arrow-left": ArrowLeft,
+  "arrow-right": ArrowRight,
   settings: Settings,
   "sidebar-left": PanelLeft,
   "sidebar-right": PanelRight,

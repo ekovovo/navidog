@@ -9,7 +9,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: "0.8.1"
+  NSH_VERSION: "v0.8.1"
 
 jobs:
   build:
@@ -52,11 +52,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
 
-      - name: Install nsh CLI
+      - name: Install nsh CLI (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install nsh CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:LOCALAPPDATA\nsh\bin"
 
       - name: Import macOS signing certificate (when configured)
         if: runner.os == 'macOS' && env.MACOS_CERTIFICATE != ''
@@ -123,8 +132,9 @@ jobs:
 
       - name: Install nsh CLI
         run: |
-          curl -fsSL https://nsh.dev/install.sh | sh -s -- --version "${NSH_VERSION}"
+          curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4

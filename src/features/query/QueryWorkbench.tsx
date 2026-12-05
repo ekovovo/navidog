@@ -5,8 +5,10 @@ import {
   Badge,
   Button,
   CodeEditor,
+  Field,
   Icon,
   LoadingIndicator,
+  ModalDialog,
   ResizablePanel,
   ResizablePanelGroup,
   Select,
@@ -32,6 +34,7 @@ import {
   connectToConnection,
   databasesByConn,
   objectsByScope,
+  refreshSavedQueries,
   scopeKey,
   snippets,
 } from "../../stores/connections";
@@ -85,6 +88,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const messages = signal<MessageLine[]>([]);
   const history = signal<SqlHistoryEntry[]>([]);
   const bottomTab = signal("messages");
+
+  // Saved `.sql` file tracking (aligned with GPUI `QueryStore`)
+  const savedName = signal<string | null>(props.tab.savedQueryName ?? null);
+  const lastSavedSql = signal<string>(props.tab.savedQueryName ? (props.tab.initialSql ?? "") : "");
+  const saveDialogOpen = signal(false);
+  const saveDialogName = signal("");
+  const saveDialogError = signal<string | null>(null);
 
   // Save Snippet dialog
   const snippetDialogOpen = signal(false);
@@ -313,6 +323,52 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
   };
 
+  const saveQueryWithName = (nameInput: string) => {
+    const trimmed = nameInput.trim();
+    if (!trimmed) {
+      saveDialogError.set(t("query.save_name_placeholder"));
+      return;
+    }
+    const connId = selectedConnId() || "_local";
+    const db = selectedDatabase() || currentConn()?.database || "default";
+    const sc = props.tab.schema ?? activeSchema() ?? null;
+    const schemaArg = sc && sc !== db ? sc : null;
+    try {
+      const content = sql();
+      const saved = nativeApi.saveSavedQuery(connId, db, trimmed, content, schemaArg);
+      savedName.set(saved.name);
+      lastSavedSql.set(content);
+      updateWorkspaceTab(props.tab.id, {
+        title: saved.name,
+        savedQueryName: saved.name,
+        connectionId: selectedConnId(),
+        database: db,
+        schema: schemaArg ?? undefined,
+        initialSql: content,
+        dirty: false,
+      });
+      refreshSavedQueries(connId, db, schemaArg);
+      saveDialogOpen.set(false);
+      saveDialogError.set(null);
+      const okMsg = t("query.saved_ok", { name: saved.name });
+      statusInfo.update((prev) => ({ ...prev, message: okMsg }));
+      pushMessage("success", okMsg);
+    } catch (err) {
+      saveDialogError.set(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const triggerSave = (forcePrompt = false) => {
+    const existing = savedName();
+    if (existing && !forcePrompt) {
+      saveQueryWithName(existing);
+      return;
+    }
+    saveDialogName.set(existing ?? "");
+    saveDialogError.set(null);
+    saveDialogOpen.set(true);
+  };
+
   const saveCurrentSnippet = () => {
     const title = snippetTitle().trim();
     const body = sql().trim();
@@ -348,12 +404,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
   };
 
-  // Register global keyboard handlers (Cmd+R / Cmd+Shift+R) when this query tab is active
+  // Register global keyboard handlers (Cmd+R / Cmd+Shift+R / Cmd+S) when this query tab is active
   effect(() => {
     if (activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
       onRunQuery: () => void runSql(false),
       onRunAll: () => void runSql(true),
+      onSaveOrApply: () => triggerSave(false),
     });
   });
 
@@ -397,12 +454,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   return (
     <View class="flex-1 bg-background" testID="query-workbench">
       {/* Query toolbar */}
-      <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-1.5">
-        <View class="flex-row items-center gap-1.5">
+      <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-2.5 py-1.5">
+        <View class="flex-1 flex-row items-center gap-1 overflow-hidden">
           <Select
             value={selectedConnId()}
             options={connections().map((c) => ({ value: c.id, label: c.name }))}
             placeholder={t("app.no_connection")}
+            class="max-w-[155px]"
             onChange={(v) => {
               selectedConnId.set(v ?? "");
               const found = connections().find((c) => c.id === v);
@@ -415,11 +473,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               value={selectedDatabase()}
               options={availableDatabases()}
               placeholder={t("connection.database")}
+              class="max-w-[125px]"
               onChange={(v) => selectedDatabase.set(v ?? "")}
               accessibilityLabel="Query database"
             />
           </If>
-          <Separator vertical class="mx-1 h-4" />
+          <Separator vertical class="mx-0.5 h-4" />
           <If when={!running()}>
             <Button
               size="xs"
@@ -465,9 +524,16 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
           <Button
             size="xs"
             variant="ghost"
-            icon="plus"
-            label={t("query.new_snippet")}
-            onPress={() => snippetDialogOpen.set(true)}
+            icon="save"
+            label={t("common.save")}
+            tooltip={t("query.save_query")}
+            onPress={() => triggerSave(false)}
+          />
+          <Button
+            size="xs"
+            variant="ghost"
+            label={t("query.save_as")}
+            onPress={() => triggerSave(true)}
           />
         </View>
 
@@ -517,7 +583,10 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             completionTriggerCharacters={["."]}
             onChange={({ value }) => {
               sql.set(value);
-              updateWorkspaceTab(props.tab.id, { initialSql: value });
+              const isDirty = savedName()
+                ? value !== lastSavedSql()
+                : value.trim().length > 0;
+              updateWorkspaceTab(props.tab.id, { initialSql: value, dirty: isDirty });
             }}
             onContextMenu={(ev) => {
               showContextMenu(
@@ -630,6 +699,46 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
           />
         </ResizablePanel>
       </ResizablePanelGroup>
+
+      {/* Save local `.sql` query dialog */}
+      <ModalDialog
+        open={saveDialogOpen()}
+        onClose={() => saveDialogOpen.set(false)}
+        title={t("query.save_query")}
+        size="sm"
+        footer={
+          <View class="flex-row items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              label={t("common.cancel")}
+              onPress={() => saveDialogOpen.set(false)}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              label={t("common.save")}
+              disabled={!saveDialogName().trim()}
+              onPress={() => saveQueryWithName(saveDialogName())}
+            />
+          </View>
+        }
+      >
+        <View class="gap-2">
+          <Field
+            label={t("query.save_name_label")}
+            value={saveDialogName()}
+            placeholder={t("query.save_name_placeholder")}
+            onChange={(v) => {
+              saveDialogName.set(v);
+              saveDialogError.set(null);
+            }}
+          />
+          <If when={Boolean(saveDialogError())}>
+            <Text class="text-xs text-destructive">{saveDialogError()}</Text>
+          </If>
+        </View>
+      </ModalDialog>
     </View>
   );
 }

@@ -3,7 +3,15 @@ import type { IconName } from "../../components";
 import type { ObjectKind } from "../../lib/native";
 
 export interface NodeMeta {
-  type: "group" | "connection" | "database" | "schema" | "category" | "object";
+  type:
+    | "group"
+    | "connection"
+    | "database"
+    | "schema"
+    | "category"
+    | "object"
+    | "queries-category"
+    | "saved-query";
   groupId?: string;
   connectionId?: string;
   database?: string;
@@ -49,6 +57,10 @@ export function iconForNode(meta: NodeMeta | undefined): IconName {
       return "layers";
     case "category":
       return OBJECT_CATEGORIES.find((c) => c.kind === meta.kind)?.icon ?? "table";
+    case "queries-category":
+      return "terminal";
+    case "saved-query":
+      return "file-code";
     case "object":
       switch (meta.kind) {
         case "view":

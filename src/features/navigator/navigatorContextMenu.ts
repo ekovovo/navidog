@@ -7,17 +7,21 @@ import {
   activeDatabase,
   connectedStatus,
   connectToConnection,
+  deleteSavedQueryFile,
   disconnectConnection,
   duplicateConnectionConfig,
+  duplicateSavedQueryFile,
   getConnectionById,
   openDesignerTab,
   openEditConnectionDialog,
   openMaintenanceTab,
   openObjectListTab,
   openQueryTabForConnection,
+  openSavedQueryTab,
   openTableTab,
   refreshAllObjects,
   refreshDatabases,
+  refreshSavedQueries,
   removeConnectionConfig,
   removeConnectionGroup,
 } from "../../stores/connections";
@@ -27,6 +31,12 @@ import type { NodeMeta, PendingConfirmAction } from "./navigatorTypes";
 
 export interface NavigatorMenuCallbacks {
   onOpenGroupModal: (id: string, name: string) => void;
+  onOpenRenameQueryModal: (
+    connectionId: string,
+    database: string,
+    schema: string | undefined,
+    name: string,
+  ) => void;
   onRequestConfirm: (action: PendingConfirmAction) => void;
 }
 
@@ -164,6 +174,63 @@ export function showNavigatorContextMenu(
         { label: t("common.add"), onSelect: () => openDesignerTab(cid, kind, null, db, sc) },
         { type: "separator" },
         { label: t("common.refresh"), onSelect: () => void refreshAllObjects(cid, db, sc) },
+      ],
+      pagePos,
+    );
+    return;
+  }
+
+  if (meta.type === "queries-category" && meta.connectionId) {
+    const cid = meta.connectionId;
+    const db = meta.database ?? "default";
+    const sc = meta.schema ?? null;
+    showContextMenu(
+      [
+        {
+          label: t("menu.new_query"),
+          onSelect: () => openQueryTabForConnection(cid, db, undefined, sc),
+        },
+        {
+          label: t("common.refresh"),
+          onSelect: () => refreshSavedQueries(cid, db, sc),
+        },
+      ],
+      pagePos,
+    );
+    return;
+  }
+
+  if (meta.type === "saved-query" && meta.connectionId) {
+    const cid = meta.connectionId;
+    const db = meta.database ?? "default";
+    const sc = meta.schema;
+    const name = meta.name;
+    showContextMenu(
+      [
+        {
+          label: t("common.open"),
+          onSelect: () => openSavedQueryTab(cid, db, sc, name),
+        },
+        {
+          label: t("common.rename"),
+          onSelect: () => cb.onOpenRenameQueryModal(cid, db, sc, name),
+        },
+        {
+          label: t("common.duplicate"),
+          onSelect: () => duplicateSavedQueryFile(cid, db, sc, name),
+        },
+        { type: "separator" },
+        {
+          label: t("common.delete"),
+          destructive: true,
+          onSelect: () =>
+            cb.onRequestConfirm({
+              title: t("common.delete"),
+              body: t("query.confirm_delete_query", { name }),
+              confirmLabel: t("common.delete"),
+              run: () => deleteSavedQueryFile(cid, db, sc, name),
+            }),
+        },
       ],
       pagePos,
     );

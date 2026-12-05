@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
-import { Progress } from "nsh/base";
 import { NavidogMark } from "../theme/Mascot";
+import { Spinner } from "./Spinner";
 
 export type BadgeTone = "neutral" | "primary" | "success" | "warning" | "danger" | "pk" | "fk";
 
@@ -43,15 +43,11 @@ export function Separator(props: { vertical?: boolean; class?: string }) {
   );
 }
 
-/** Compact inline macOS loading indicator (indeterminate progress bar + optional label). */
-export function LoadingIndicator(props: { label?: string; class?: string }) {
+/** Compact inline macOS loading indicator (rotating spinner glyph + optional label). */
+export function LoadingIndicator(props: { label?: string; class?: string; size?: number }) {
   return (
-    <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}>
-      <Progress
-        indeterminate
-        class="h-1 w-14 overflow-hidden rounded-full bg-muted"
-        accessibilityLabel={props.label ?? "Loading"}
-      />
+    <View class={`flex-row items-center gap-1.5 ${props.class ?? ""}`}>
+      <Spinner size={props.size ?? 12} tone="muted-foreground" />
       <If when={props.label}>
         {(lbl) => <Text class="text-[11px] text-muted-foreground">{lbl()}</Text>}
       </If>
@@ -59,19 +55,15 @@ export function LoadingIndicator(props: { label?: string; class?: string }) {
   );
 }
 
-/** Centered translucent loading veil for data tables, inspectors, and panels. */
+/** Subtle centered loading pill for empty panels (e.g. query execution or initial inspector fetch). */
 export function LoadingOverlay(props: { label?: string }) {
   return (
-    <View class="flex-1 items-center justify-center bg-background/70 p-6">
+    <View class="flex-1 items-center justify-center bg-background/60 p-6">
       <View
-        class="flex-row items-center gap-2.5 border border-border bg-card px-3.5 py-2 shadow-sm"
-        style={{ borderRadius: 10, borderCurve: "continuous" }}
+        class="flex-row items-center gap-2 border border-hairline bg-card/95 px-3 py-1.5 shadow-sm"
+        style={{ borderRadius: 9, borderCurve: "continuous" }}
       >
-        <Progress
-          indeterminate
-          class="h-1.5 w-16 overflow-hidden rounded-full bg-muted"
-          accessibilityLabel={props.label ?? "Loading"}
-        />
+        <Spinner size={13} tone="primary" />
         <Text class="text-xs font-medium text-foreground">{props.label ?? "Loading…"}</Text>
       </View>
     </View>

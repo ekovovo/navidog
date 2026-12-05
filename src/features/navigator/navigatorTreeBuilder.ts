@@ -6,6 +6,8 @@ import {
   databasesByConn,
   groups,
   objectsByScope,
+  queryScopeKey,
+  savedQueriesByScope,
   schemasByConnDb,
   scopeKey,
 } from "../../stores/connections";
@@ -24,6 +26,7 @@ export function buildNavigatorTree(
   const dbsMap = databasesByConn();
   const scMap = schemasByConnDb();
   const objsMap = objectsByScope();
+  const queriesMap = savedQueriesByScope();
 
   const buildConnItem = (conn: (typeof allConns)[number]): TreeItem => {
     const cid = conn.id;
@@ -60,7 +63,7 @@ export function buildNavigatorTree(
               return true;
             });
 
-            return cats.map((cat) => {
+            const objectCats = cats.map((cat) => {
               const objs = objsMap[scopeKey(cid, db.name, schemaName, cat.kind)] ?? [];
               const filteredObjs = q
                 ? objs.filter((o) => o.name.toLowerCase().includes(q))
@@ -93,6 +96,38 @@ export function buildNavigatorTree(
                 }),
               };
             });
+
+            // Saved `.sql` queries under this database/schema profile folder
+            const savedQs = queriesMap[queryScopeKey(cid, db.name, schemaName)] ?? [];
+            const filteredQs = q
+              ? savedQs.filter((item) => item.name.toLowerCase().includes(q))
+              : savedQs;
+            const qCatId = `qcat:${cid}:${db.name}:${schemaName ?? ""}`;
+            metaMap.set(qCatId, {
+              type: "queries-category",
+              connectionId: cid,
+              database: db.name,
+              schema: schemaName ?? undefined,
+              name: t("navigator.cat_queries"),
+              count: savedQs.length,
+            });
+            objectCats.push({
+              id: qCatId,
+              label: t("navigator.cat_queries"),
+              children: filteredQs.map((qf) => {
+                const qNodeId = `qfile:${cid}:${db.name}:${schemaName ?? ""}:${qf.name}`;
+                metaMap.set(qNodeId, {
+                  type: "saved-query",
+                  connectionId: cid,
+                  database: db.name,
+                  schema: schemaName ?? undefined,
+                  name: qf.name,
+                });
+                return { id: qNodeId, label: qf.name };
+              }),
+            });
+
+            return objectCats;
           };
 
           if (conn.dialect === "postgres") {

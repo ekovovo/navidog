@@ -1,5 +1,5 @@
 import { Scroll, Text, View, effect, platform, signal } from "nsh";
-import { Button as BaseButton, TitleBar } from "nsh/base";
+import { TitleBar } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
@@ -25,27 +25,23 @@ import {
 } from "../../stores/connections";
 import { closeConnectionDialog, connectionDialogState } from "../../stores/workspace";
 import { ConnectionFormTabs, type ConnectionTab } from "./ConnectionFormTabs";
+import { DIALECTS, DialectPickerStep } from "./DialectPickerStep";
 
 export { MasterUnlockDialog, PasswordPromptDialog } from "./AuthDialogs";
 
-const DIALECTS: { value: Dialect; label: string; defaultPort: number; defaultUser: string }[] = [
-  { value: "postgres", label: "PostgreSQL", defaultPort: 5432, defaultUser: "postgres" },
-  { value: "mysql", label: "MySQL", defaultPort: 3306, defaultUser: "root" },
-  { value: "mariadb", label: "MariaDB", defaultPort: 3306, defaultUser: "root" },
-  { value: "sqlite", label: "SQLite", defaultPort: 0, defaultUser: "" },
-];
+type WizardStep = "pick" | "form";
 
 /**
- * Create / Edit database connection window.
- * Opens as a native secondary `<Window id="connection-editor">` on desktop
- * (falling back to a centered modal dialog off desktop).
+ * Navicat-style 2-step New Connection wizard (Step 1: pick database engine, Step 2: form)
+ * and direct edit window for existing connections.
  */
 export function ConnectionDialog() {
+  const step = signal<WizardStep>("pick");
+  const tab = signal<ConnectionTab>("general");
   const draft = signal<ConnectionConfig>(createDefaultConnection("postgres"));
   const dbPassword = signal("");
   const sshSecret = signal("");
   const uriInput = signal("");
-  const tab = signal<ConnectionTab>("general");
   const testing = signal(false);
   const saving = signal(false);
   const testResult = signal<{ ok: boolean; message: string } | null>(null);
@@ -69,10 +65,12 @@ export function ConnectionDialog() {
           ssh: { ...existing.ssh },
           extraParams: { ...(existing.extraParams ?? {}) },
         });
+        step.set("form");
         return;
       }
     }
     draft.set(createDefaultConnection("postgres"));
+    step.set("pick");
   });
 
   const patch = (partial: Partial<ConnectionConfig>) => {
@@ -97,6 +95,9 @@ export function ConnectionDialog() {
               : cur.database,
       sqlitePath: d === "sqlite" ? cur.sqlitePath || ":memory:" : cur.sqlitePath,
     }));
+    if (d === "sqlite" && (tab() === "ssl" || tab() === "ssh")) {
+      tab.set("general");
+    }
   };
 
   const handleImportUri = () => {
@@ -171,119 +172,153 @@ export function ConnectionDialog() {
     }
   };
 
+  const isEditing = () => Boolean(connectionDialogState().editId);
   const isSqlite = () => draft().dialect === "sqlite";
-  const windowTitle = () =>
-    connectionDialogState().editId ? t("connection.title_edit") : t("connection.title_new");
+  const selectedMeta = () => DIALECTS.find((d) => d.value === draft().dialect) ?? DIALECTS[0];
+  const windowTitle = () => {
+    const base = isEditing() ? t("connection.title_edit") : t("connection.title_new");
+    return step() === "form" ? `${base} — ${selectedMeta().label}` : base;
+  };
 
-  const FormBody = () => (
-    <View class="gap-3.5">
-      {/* Dialect segmented selector */}
-      <View
-        class="flex-row gap-1 border border-border bg-surface-subtle p-1"
-        style={{ borderRadius: 9, borderCurve: "continuous" }}
-      >
-        {DIALECTS.map((d) => {
-          const active = () => draft().dialect === d.value;
-          return (
-            <BaseButton
-              onPress={() => selectDialect(d.value)}
-              class={`flex-1 items-center justify-center py-1.5 ${
-                active()
-                  ? "bg-card shadow-xs"
-                  : "bg-transparent hover:bg-accent/60"
-              }`}
-              style={{ borderRadius: 6, borderCurve: "continuous" }}
-            >
-              <Text
-                class={`text-xs ${
-                  active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
-                }`}
-              >
-                {d.label}
-              </Text>
-            </BaseButton>
-          );
-        })}
-      </View>
-
-      {/* Quick URI import */}
-      <View class="flex-row items-center gap-2">
-        <TextInput
-          value={uriInput()}
-          onChange={(v: string) => uriInput.set(v)}
-          placeholder={t("connection.uri_placeholder")}
-          monospace
-          class="flex-1"
-        />
-        <Button
-          variant="outline"
-          size="sm"
-          label={t("connection.parse_uri")}
-          onPress={handleImportUri}
-        />
-      </View>
-
-      <Tabs
-        value={tab()}
-        onChange={(v: string) => tab.set(v as ConnectionTab)}
-        items={[
+  const formTabs = () =>
+    isSqlite()
+      ? [
+          { id: "general", label: t("connection.tab_general") },
+          { id: "advanced", label: t("connection.tab_advanced") },
+        ]
+      : [
           { id: "general", label: t("connection.tab_general") },
           { id: "ssl", label: t("connection.tab_ssl") },
           { id: "ssh", label: t("connection.tab_ssh") },
           { id: "advanced", label: t("connection.tab_advanced") },
-        ]}
-      />
+        ];
 
-      <ConnectionFormTabs
-        tab={tab()}
-        draft={draft()}
-        groups={groups()}
-        isSqlite={isSqlite()}
-        dbPassword={dbPassword()}
-        onDbPasswordChange={(v) => dbPassword.set(v)}
-        sshSecret={sshSecret()}
-        onSshSecretChange={(v) => sshSecret.set(v)}
-        patch={patch}
-      />
+  const FormBody = () => (
+    <View class="gap-3.5">
+      <If when={step() === "pick"}>
+        <DialectPickerStep
+          selected={draft().dialect}
+          onSelect={selectDialect}
+          onConfirm={(d) => {
+            selectDialect(d);
+            step.set("form");
+          }}
+        />
+      </If>
 
-      {/* Test result & form error banners */}
-      {testResult() && (
-        <View
-          class="flex-row items-center gap-2 border border-border bg-card px-3 py-2"
-          style={{ borderRadius: 8, borderCurve: "continuous" }}
-        >
-          <Badge
-            label={testResult()!.ok ? "OK" : "ERR"}
-            tone={testResult()!.ok ? "success" : "danger"}
+      <If when={step() === "form"}>
+        <>
+          {/* Quick URI import (for server dialects) */}
+          <If when={!isSqlite()}>
+            <View class="flex-row items-center gap-2">
+              <TextInput
+                value={uriInput()}
+                onChange={(v: string) => uriInput.set(v)}
+                placeholder={t("connection.uri_placeholder")}
+                monospace
+                class="flex-1"
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                label={t("connection.parse_uri")}
+                onPress={handleImportUri}
+              />
+            </View>
+          </If>
+
+          <Tabs
+            value={tab()}
+            onChange={(v: string) => tab.set(v as ConnectionTab)}
+            items={formTabs()}
           />
-          <Text class="flex-1 text-xs text-foreground">{testResult()!.message}</Text>
-        </View>
-      )}
 
-      {formError() && (
-        <View
-          class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
-          style={{ borderRadius: 8, borderCurve: "continuous" }}
-        >
-          <Icon name="alert-triangle" size={14} tone="destructive" />
-          <Text class="flex-1 text-xs text-destructive">{formError()}</Text>
-        </View>
-      )}
+          <ConnectionFormTabs
+            tab={tab()}
+            draft={draft()}
+            groups={groups()}
+            isSqlite={isSqlite()}
+            dbPassword={dbPassword()}
+            onDbPasswordChange={(v) => dbPassword.set(v)}
+            sshSecret={sshSecret()}
+            onSshSecretChange={(v) => sshSecret.set(v)}
+            patch={patch}
+          />
+
+          {testResult() && (
+            <View
+              class="flex-row items-center gap-2 border border-border bg-card px-3 py-2"
+              style={{ borderRadius: 8, borderCurve: "continuous" }}
+            >
+              <Badge
+                label={testResult()!.ok ? "OK" : "ERR"}
+                tone={testResult()!.ok ? "success" : "danger"}
+              />
+              <Text class="flex-1 text-xs text-foreground">{testResult()!.message}</Text>
+            </View>
+          )}
+
+          {formError() && (
+            <View
+              class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
+              style={{ borderRadius: 8, borderCurve: "continuous" }}
+            >
+              <Icon name="alert-triangle" size={14} tone="destructive" />
+              <Text class="flex-1 text-xs text-destructive">{formError()}</Text>
+            </View>
+          )}
+        </>
+      </If>
     </View>
   );
 
   const ActionFooter = () => (
     <View class="flex-1 flex-row items-center justify-between">
-      <Button
-        variant="outline"
-        size="sm"
-        busy={testing()}
-        label={testing() ? t("connection.testing") : t("connection.test_connection")}
-        onPress={() => void handleTest()}
-      />
+      <View class="flex-row items-center gap-2">
+        <If when={step() === "form" && !isEditing()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="arrow-left"
+            label={t("common.back")}
+            onPress={() => {
+              testResult.set(null);
+              formError.set(null);
+              step.set("pick");
+            }}
+          />
+        </If>
+        <If when={step() === "form"}>
+          <Button
+            variant="outline"
+            size="sm"
+            busy={testing()}
+            label={testing() ? t("connection.testing") : t("connection.test_connection")}
+            onPress={() => void handleTest()}
+          />
+        </If>
+      </View>
+
       <View class="flex-row items-center gap-2">
         <Button variant="outline" size="sm" label={t("common.cancel")} onPress={closeConnectionDialog} />
-        <Button variant="primary" size="sm" busy={saving()} label={t("common.save")} onPress={() => void handleSave()} />
+        <If when={step() === "pick"}>
+          <Button
+            variant="primary"
+            size="sm"
+            iconRight="arrow-right"
+            label={t("common.next")}
+            onPress={() => step.set("form")}
+          />
+        </If>
+        <If when={step() === "form"}>
+          <Button
+            variant="primary"
+            size="sm"
+            busy={saving()}
+            label={t("common.save")}
+            onPress={() => void handleSave()}
+          />
+        </If>
       </View>
     </View>
   );
@@ -305,7 +340,7 @@ export function ConnectionDialog() {
         >
           <TitleBar class="h-[44px] flex-row items-center justify-between pr-3">
             <View class="flex-row items-center gap-2 pl-2">
-              <Icon name="database" size={14} tone="primary" />
+              <Icon name={step() === "form" ? selectedMeta().icon : "database"} size={14} tone="primary" />
               <Text class="text-[13px] font-semibold text-foreground">{windowTitle()}</Text>
             </View>
           </TitleBar>
@@ -334,8 +369,8 @@ export function ConnectionDialog() {
           if (!open) closeConnectionDialog();
         }}
         title={windowTitle()}
-        defaultSize={{ width: 680, height: 590 }}
-        minSize={{ width: 580, height: 500 }}
+        defaultSize={{ width: 660, height: 560 }}
+        minSize={{ width: 560, height: 460 }}
         defaultPosition="parentCenter"
         titleBar={
           isMac

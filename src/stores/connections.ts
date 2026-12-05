@@ -8,6 +8,7 @@ import {
   type Dialect,
   type ObjectKind,
   type ObjectSummary,
+  type SavedQueryFile,
   type SchemaInfo,
   type SqlSnippet,
   type TableMetadata,
@@ -17,11 +18,14 @@ import {
 import { quickOpenEntries, type QuickObjectEntry } from "../features/command-palette/CommandPalettes";
 import {
   closeConnectionDialog,
+  closeWorkspaceTab,
   connectionDialogState,
   focusObjectsTab,
   openEditConnectionDialog as openEditConnDialog,
   openWorkspaceTab,
   statusInfo,
+  tabsById,
+  updateWorkspaceTab,
 } from "./workspace";
 
 export const activeConnectionId = signal<string | null>(null);
@@ -58,6 +62,38 @@ export const loadingScopes = signal<Record<string, boolean>>({});
 export const databasesByConn = signal<Record<string, DatabaseInfo[]>>({});
 export const schemasByConnDb = signal<Record<string, SchemaInfo[]>>({});
 export const objectsByScope = signal<Record<string, ObjectSummary[]>>({});
+/** Saved `.sql` query files keyed by `queryScopeKey(connId, db, schema)`. */
+export const savedQueriesByScope = signal<Record<string, SavedQueryFile[]>>({});
+
+export function queryScopeKey(
+  connectionId: string,
+  database?: string | null,
+  schema?: string | null,
+): string {
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : "";
+  return `${connectionId || "_local"}::${db}::${sc}`;
+}
+
+export function refreshSavedQueries(
+  connectionId: string,
+  database?: string | null,
+  schema?: string | null,
+): SavedQueryFile[] {
+  const cid = connectionId || "_local";
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : null;
+  try {
+    const list = nativeApi.listSavedQueries(cid, db, sc);
+    savedQueriesByScope.update((m) => ({
+      ...m,
+      [queryScopeKey(cid, db, sc)]: list,
+    }));
+    return list;
+  } catch {
+    return [];
+  }
+}
 export const inspectorTarget = signal<InspectorTarget | null>(null);
 export const passwordPrompt = signal<PasswordPromptState | null>(null);
 export const connectionError = signal<string | null>(null);
@@ -350,6 +386,7 @@ export async function refreshAllObjects(
         }
       }),
     );
+    refreshSavedQueries(connectionId, database, schema);
     syncQuickOpenEntries();
   } finally {
     loadingScopes.update((m) => {
@@ -499,9 +536,11 @@ export function openQueryTabForConnection(
   connectionId?: string | null,
   database?: string | null,
   initialSql?: string,
+  schema?: string | null,
 ): void {
   const cid = connectionId || activeConnectionId() || connections()[0]?.id || "";
   const db = database ?? activeDatabase() ?? undefined;
+  const sc = schema ?? activeSchema() ?? undefined;
   const connName = getConnectionById(cid)?.name;
   openWorkspaceTab({
     id: `query:${Date.now()}`,
@@ -509,8 +548,91 @@ export function openQueryTabForConnection(
     title: connName ? `${connName} — ${t("query.untitled")}` : t("query.untitled"),
     connectionId: cid,
     database: db,
+    schema: sc,
     initialSql,
   });
+}
+
+export function savedQueryTabId(
+  connectionId: string,
+  database: string,
+  schema: string | null | undefined,
+  name: string,
+): string {
+  return `saved-query:${queryScopeKey(connectionId, database, schema)}:${name}`;
+}
+
+/** Opens a saved `.sql` file from disk (or focuses its already-open query tab). */
+export function openSavedQueryTab(
+  connectionId: string,
+  database: string,
+  schema: string | null | undefined,
+  name: string,
+): void {
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : null;
+  const tabId = savedQueryTabId(connectionId, db, sc, name);
+  const existing = tabsById()[tabId];
+  if (existing) {
+    openWorkspaceTab(existing);
+    return;
+  }
+  const sqlText = nativeApi.readSavedQuery(connectionId || "_local", db, name, sc);
+  openWorkspaceTab({
+    id: tabId,
+    kind: "query",
+    title: name,
+    connectionId,
+    database: db,
+    schema: sc ?? undefined,
+    savedQueryName: name,
+    initialSql: sqlText,
+    dirty: false,
+  });
+}
+
+export function deleteSavedQueryFile(
+  connectionId: string,
+  database: string,
+  schema: string | null | undefined,
+  name: string,
+): void {
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : null;
+  nativeApi.deleteSavedQuery(connectionId || "_local", db, name, sc);
+  const tabId = savedQueryTabId(connectionId, db, sc, name);
+  if (tabsById()[tabId]) closeWorkspaceTab(tabId);
+  refreshSavedQueries(connectionId, db, sc);
+}
+
+export function renameSavedQueryFile(
+  connectionId: string,
+  database: string,
+  schema: string | null | undefined,
+  oldName: string,
+  newName: string,
+): void {
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : null;
+  const renamed = nativeApi.renameSavedQuery(connectionId || "_local", db, oldName, newName, sc);
+  const oldTabId = savedQueryTabId(connectionId, db, sc, oldName);
+  const existing = tabsById()[oldTabId];
+  if (existing) {
+    updateWorkspaceTab(oldTabId, { title: renamed.name, savedQueryName: renamed.name });
+  }
+  refreshSavedQueries(connectionId, db, sc);
+}
+
+export function duplicateSavedQueryFile(
+  connectionId: string,
+  database: string,
+  schema: string | null | undefined,
+  name: string,
+): void {
+  const db = database || "default";
+  const sc = schema && schema !== db ? schema : null;
+  nativeApi.duplicateSavedQuery(connectionId || "_local", db, name, sc);
+  refreshSavedQueries(connectionId, db, sc);
 }
 
 export function openEditConnectionDialog(connectionId: string): void {

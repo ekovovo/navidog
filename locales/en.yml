@@ -45,6 +45,7 @@ common:
   ok: OK
   cancel: Cancel
   save: Save
+  open: Open
   apply: Apply
   discard: Discard
   delete: Delete
@@ -340,6 +341,11 @@ query:
   explain: Explain
   format: Format
   save_query: Save Query
+  save_as: Save As...
+  save_name_label: Query Name
+  save_name_placeholder: e.g. monthly_active_users
+  saved_ok: "Saved query %{name}.sql"
+  confirm_delete_query: "Delete saved query '%{name}.sql' from disk?"
   tx_autocommit: Auto-commit
   tx_manual: Manual Tx
   tx_begin: Begin

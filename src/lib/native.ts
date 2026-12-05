@@ -343,6 +343,13 @@ export function formatCellDisplay(cell: CellValue): string {
   }
 }
 
+export interface SavedQueryFile {
+  name: string;
+  size: number;
+  modifiedAtMs?: number | null;
+  path: string;
+}
+
 export function parseCellFromInput(input: string, existing?: CellValue): CellValue {
   if (existing?.type === "int" || existing?.type === "uint") {
     const n = Number(input);
@@ -426,6 +433,63 @@ export const nativeApi = {
   },
   deleteSnippet(id: string): boolean {
     return NavidogConfig.deleteSnippet(id);
+  },
+  listSavedQueries(
+    connectionId: string,
+    database: string,
+    schema?: string | null,
+  ): SavedQueryFile[] {
+    return JSON.parse(
+      NavidogConfig.listSavedQueries(connectionId, database, schema ?? null),
+    ) as SavedQueryFile[];
+  },
+  readSavedQuery(
+    connectionId: string,
+    database: string,
+    name: string,
+    schema?: string | null,
+  ): string {
+    return NavidogConfig.readSavedQuery(connectionId, database, schema ?? null, name);
+  },
+  saveSavedQuery(
+    connectionId: string,
+    database: string,
+    name: string,
+    sql: string,
+    schema?: string | null,
+  ): SavedQueryFile {
+    return JSON.parse(
+      NavidogConfig.saveSavedQuery(connectionId, database, schema ?? null, name, sql),
+    ) as SavedQueryFile;
+  },
+  deleteSavedQuery(
+    connectionId: string,
+    database: string,
+    name: string,
+    schema?: string | null,
+  ): void {
+    NavidogConfig.deleteSavedQuery(connectionId, database, schema ?? null, name);
+  },
+  renameSavedQuery(
+    connectionId: string,
+    database: string,
+    oldName: string,
+    newName: string,
+    schema?: string | null,
+  ): SavedQueryFile {
+    return JSON.parse(
+      NavidogConfig.renameSavedQuery(connectionId, database, schema ?? null, oldName, newName),
+    ) as SavedQueryFile;
+  },
+  duplicateSavedQuery(
+    connectionId: string,
+    database: string,
+    name: string,
+    schema?: string | null,
+  ): SavedQueryFile {
+    return JSON.parse(
+      NavidogConfig.duplicateSavedQuery(connectionId, database, schema ?? null, name),
+    ) as SavedQueryFile;
   },
 
   async testConnection(

@@ -7,9 +7,9 @@ import {
   EmptyState,
   Field,
   Icon,
-  LoadingIndicator,
   LoadingOverlay,
   ModalDialog,
+  RefreshButton,
   SearchInput,
   Switch,
   Tabs,
@@ -250,9 +250,6 @@ export function ObjectListView(props: ObjectListViewProps) {
               onChange={(v) => setKind(v as ObjectKind)}
               items={categoryTabs()}
             />
-            <If when={isScopeLoading()}>
-              <LoadingIndicator label={t("app.loading")} />
-            </If>
           </View>
           <View class="w-56">
             <SearchInput
@@ -308,9 +305,6 @@ export function ObjectListView(props: ObjectListViewProps) {
             disabled={!selectedObj()}
             onPress={() => confirmAction.set("drop")}
           />
-          <If when={props.syncedCategory && isScopeLoading()}>
-            <LoadingIndicator label={t("app.loading")} class="ml-1" />
-          </If>
         </View>
 
         <View class="flex-row items-center gap-1.5">
@@ -323,12 +317,12 @@ export function ObjectListView(props: ObjectListViewProps) {
               />
             </View>
           </If>
-          <Button
+          <RefreshButton
             variant="ghost"
             size="xs"
-            icon="refresh"
-            busy={isScopeLoading()}
+            loading={isScopeLoading()}
             label={t("common.refresh")}
+            accessibilityLabel={t("common.refresh")}
             onPress={() => void refresh()}
           />
         </View>

@@ -45,6 +45,7 @@ common:
   ok: 确定
   cancel: 取消
   save: 保存
+  open: 打开
   apply: 应用
   discard: 放弃
   delete: 删除
@@ -340,6 +341,11 @@ query:
   explain: 执行计划
   format: 格式化
   save_query: 保存查询
+  save_as: 另存为...
+  save_name_label: 查询名称
+  save_name_placeholder: 例如：monthly_active_users
+  saved_ok: "已保存查询 %{name}.sql"
+  confirm_delete_query: "确定要从磁盘删除已保存的查询 '%{name}.sql' 吗？"
   tx_autocommit: 自动提交
   tx_manual: 手动事务
   tx_begin: 开启事务

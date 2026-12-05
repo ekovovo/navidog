@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, IconButton, Select, Separator } from "../../components";
+import { Button, IconButton, RefreshButton, Select, Separator } from "../../components";
 
 const PAGE_SIZE_OPTIONS = [
   { value: "100", label: "100" },
@@ -83,10 +83,9 @@ export function TableBottomBar(props: TableBottomBarProps) {
           </If>
           <Separator vertical class="mx-1 h-3.5" />
         </If>
-        <IconButton
-          icon="refresh"
+        <RefreshButton
+          loading={props.loading || props.applying}
           size="xs"
-          disabled={props.loading}
           accessibilityLabel={t("common.refresh")}
           tooltip={t("common.refresh")}
           onPress={props.onRefresh}

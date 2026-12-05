@@ -496,9 +496,6 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
           <If when={props.tab.schema}>
             {(s) => <Badge label={s()} tone="neutral" />}
           </If>
-          <If when={loading()}>
-            <LoadingIndicator label={t("app.loading")} class="ml-1" />
-          </If>
           <If when={applying()}>
             <LoadingIndicator label={t("app.saving")} class="ml-1" />
           </If>
@@ -572,7 +569,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         )}
       </If>
 
-      {/* Main custom Rust DataGrid */}
+      {/* Main custom Rust DataGrid (GPUI-aligned: keep rows visible while bottom RefreshButton spins and lock edits) */}
       <DataGrid
         columns={pageData()?.columns ?? []}
         rows={mergedRows()}
@@ -583,9 +580,9 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
           page.set(1);
           sorts.set(next);
         }}
-        editable={canEdit()}
+        editable={canEdit() && !loading()}
         stagedVisuals={stagedVisuals()}
-        loading={loading()}
+        loading={false}
         onCellEdit={handleCellEdit}
         onBatchPaste={handleBatchPaste}
         onSelectionChange={(sel, multi) => {

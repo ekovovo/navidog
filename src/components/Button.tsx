@@ -1,6 +1,7 @@
 import { split, Text, type JSX } from "nsh";
 import { Button as BaseButton, Tooltip as BaseTooltip, type ButtonProps as BaseButtonProps } from "nsh/base";
 import { Icon, type IconName, type IconTone } from "./Icon";
+import { Spinner } from "./Spinner";
 
 export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md";
@@ -84,8 +85,11 @@ export function Button(props: AppButtonProps) {
       class={`flex-row items-center justify-center transition-all duration-120 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${own.class ?? ""}`}
       style={[{ borderCurve: "continuous" }, own.style ?? null]}
     >
-      <If when={own.icon}>
-        {(name) => <Icon name={name()} size={ICON_SIZES[size()]} tone={ICON_TONES[variant()]} />}
+      <If when={rest.busy}>
+        <Spinner size={ICON_SIZES[size()]} tone={ICON_TONES[variant()]} />
+      </If>
+      <If when={!rest.busy && Boolean(own.icon)}>
+        <Icon name={own.icon!} size={ICON_SIZES[size()]} tone={ICON_TONES[variant()]} />
       </If>
       <If when={own.label}>
         {(label) => <Text class={`${TEXT_SIZE_CLASSES[size()]} ${TEXT_CLASSES[variant()]}`}>{label()}</Text>}

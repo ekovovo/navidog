@@ -65,23 +65,39 @@ test("centers Command Palette and switches theme and language", async () => {
   await app.waitFor("欢迎使用 Navidog");
 });
 
-test("opens New Connection in native secondary window without duplicate welcome buttons", async () => {
+test("opens Navicat 2-step New Connection wizard in native secondary window", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
   await app.press("New Connection");
   await app.waitUntil(() => app.windowIds().includes("connection-editor"));
+
+  // Step 1: pick database engine card (no form tabs yet)
   await app.waitFor("PostgreSQL");
+  await app.waitFor("MySQL");
+  await app.waitFor("MariaDB");
+  await app.waitFor("SQLite");
+  await app.waitFor("Next");
+
+  // Select SQLite -> Next -> Step 2 shows SQLite file form without SSL/SSH tabs
+  await app.press("SQLite");
+  await app.press("Next");
+  await app.waitFor("Database File");
+  await app.waitFor("Back");
+
+  // Back -> select PostgreSQL -> Next -> Step 2 shows URI / SSL / SSH tabs
+  await app.press("Back");
+  await app.press("PostgreSQL");
+  await app.press("Next");
   await app.waitFor("Parse URI");
   await app.waitFor("SSL / TLS");
   await app.waitFor("SSH Tunnel");
-  await app.press("SQLite");
-  await app.waitFor("Database File");
+
   await app.press("Cancel");
   await app.waitUntil(() => !app.windowIds().includes("connection-editor"));
 });
 
-test("opens SQL Query Workbench without infinite loop and persists query tab", async () => {
+test("opens SQL Query Workbench and supports saving local .sql query files", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
@@ -89,8 +105,16 @@ test("opens SQL Query Workbench without infinite loop and persists query tab", a
   await app.press("New Query");
   await app.waitFor("id:query-workbench");
   await app.waitFor("Run All");
+  await app.waitFor("Save");
+  await app.waitFor("Save As...");
   await app.waitFor("Messages");
   await app.waitFor("Explain");
   await app.waitFor("History");
   await app.waitFor("Snippets");
+
+  // Opening Save dialog on an untitled query prompts for the `.sql` file name
+  await app.press("Save");
+  await app.waitFor("Save Query");
+  await app.waitFor("Query Name");
+  await app.press("Cancel");
 });
