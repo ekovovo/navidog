@@ -41,6 +41,9 @@ import { NavidogMark } from "../../theme/Mascot";
 import { CommandPalettes } from "../command-palette/CommandPalettes";
 import { ConnectionDialog, PasswordPromptDialog } from "../connections/ConnectionDialog";
 import { InspectorPanel } from "../inspector/InspectorPanel";
+import { ObjectDdlDesigner } from "../designer/ObjectDdlDesigner";
+import { TableDesigner } from "../designer/TableDesigner";
+import { CreateDbSchemaDialog, MaintenanceView } from "../maintenance/MaintenanceView";
 import { NavigatorTree } from "../navigator/NavigatorTree";
 import { ObjectListView } from "../objects/ObjectListView";
 import { QueryWorkbench } from "../query/QueryWorkbench";
@@ -309,6 +312,9 @@ export function AppShell(props: AppShellSlots) {
           if (tab.kind === "objects") return <ObjectListView tab={tab} />;
           if (tab.kind === "table") return <TableViewer tab={tab} />;
           if (tab.kind === "query") return <QueryWorkbench tab={tab} />;
+          if (tab.kind === "table-designer") return <TableDesigner tab={tab} />;
+          if (tab.kind === "object-designer") return <ObjectDdlDesigner tab={tab} />;
+          if (tab.kind === "maintenance") return <MaintenanceView tab={tab} />;
           return (
             <View class="flex-1 items-center justify-center bg-background">
               <Text class="text-xs text-muted-foreground">{tab.title}</Text>
@@ -361,6 +367,7 @@ export function AppShell(props: AppShellSlots) {
       <SettingsDialog />
       <ConnectionDialog />
       <PasswordPromptDialog />
+      <CreateDbSchemaDialog />
       <CommandPalettes />
       {props.renderOverlays?.()}
     </View>

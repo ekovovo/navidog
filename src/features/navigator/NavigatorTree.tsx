@@ -38,6 +38,10 @@ import {
   selectConnectionInspector,
 } from "../../stores/connections";
 import { openNewConnectionDialog } from "../../stores/workspace";
+import {
+  openCreateDatabaseDialog,
+  openCreateSchemaDialog,
+} from "../maintenance/MaintenanceView";
 
 interface NodeMeta {
   type: "group" | "connection" | "database" | "schema" | "category" | "object";
@@ -373,6 +377,24 @@ export function NavigatorTree() {
                       openDesignerTab(cid(), "table", null, activeDatabase(), activeSchema())
                     }
                   />
+                  <If when={getConnectionById(cid())?.dialect !== "sqlite"}>
+                    <IconButton
+                      icon="database"
+                      size="xs"
+                      accessibilityLabel={t("navigator.action_new_database")}
+                      tooltip={t("navigator.action_new_database")}
+                      onPress={() => openCreateDatabaseDialog(cid())}
+                    />
+                  </If>
+                  <If when={getConnectionById(cid())?.dialect === "postgres"}>
+                    <IconButton
+                      icon="layers"
+                      size="xs"
+                      accessibilityLabel={t("navigator.action_new_schema")}
+                      tooltip={t("navigator.action_new_schema")}
+                      onPress={() => openCreateSchemaDialog(cid(), activeDatabase())}
+                    />
+                  </If>
                   <IconButton
                     icon="lock"
                     size="xs"
