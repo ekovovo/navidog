@@ -12,6 +12,8 @@ import {
   duplicateConnectionConfig,
   duplicateSavedQueryFile,
   getConnectionById,
+  groups,
+  moveConnectionToGroup,
   openDesignerTab,
   openEditConnectionDialog,
   openMaintenanceTab,
@@ -118,6 +120,37 @@ export function showNavigatorContextMenu(
         isConn ? { type: "separator" } : null,
         { label: t("navigator.action_edit_conn"), onSelect: () => openEditConnectionDialog(cid) },
         { label: t("ctx.duplicate_connection"), onSelect: () => duplicateConnectionConfig(cid) },
+        groups().length > 0
+          ? {
+              label: t("ctx.move_to_group"),
+              submenu: [
+                ...groups().map((g) => ({
+                  label: g.name,
+                  checked: (cfg?.groupId ?? null) === g.id,
+                  onSelect: () => {
+                    moveConnectionToGroup(cid, g.id);
+                  },
+                })),
+                cfg?.groupId ? { type: "separator" as const } : null,
+                cfg?.groupId
+                  ? {
+                      label: t("ctx.remove_from_group"),
+                      onSelect: () => {
+                        moveConnectionToGroup(cid, null);
+                      },
+                    }
+                  : null,
+              ],
+            }
+          : null,
+        cfg?.groupId && groups().length === 0
+          ? {
+              label: t("ctx.remove_from_group"),
+              onSelect: () => {
+                moveConnectionToGroup(cid, null);
+              },
+            }
+          : null,
         { type: "separator" },
         {
           label: t("navigator.action_delete_conn"),

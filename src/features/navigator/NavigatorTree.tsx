@@ -27,7 +27,6 @@ import {
   getConnectionById,
   inspectObject,
   loadingScopes,
-  moveConnectionToGroup,
   objectsByScope,
   openDesignerTab,
   openObjectListTab,
@@ -70,42 +69,6 @@ export function NavigatorTree() {
   });
   const pendingConfirm = signal<PendingConfirmAction | null>(null);
   const confirmBusy = signal(false);
-
-  // Drag-and-drop connection into/out of groups
-  let pendingDrag: {
-    connId: string;
-    name: string;
-    currentGroupId: string | null;
-    startX: number;
-    startY: number;
-  } | null = null;
-  const draggingConn = signal<{
-    connId: string;
-    name: string;
-    currentGroupId: string | null;
-  } | null>(null);
-  const dropTarget = signal<string | "__ungroup__" | null>(null);
-
-  const resetDrag = () => {
-    pendingDrag = null;
-    draggingConn.set(null);
-    dropTarget.set(null);
-  };
-
-  const commitDragDrop = () => {
-    const active = draggingConn();
-    const target = dropTarget();
-    if (active && target) {
-      const nextGroupId = target === "__ungroup__" ? null : target;
-      const moved = moveConnectionToGroup(active.connId, nextGroupId);
-      if (moved && nextGroupId) {
-        expanded.update((prev) =>
-          prev.includes(`grp:${nextGroupId}`) ? prev : [...prev, `grp:${nextGroupId}`],
-        );
-      }
-    }
-    resetDrag();
-  };
 
   // Auto-expand newly connected connections and their default database/tables category
   const autoExpandedConns = new Set<string>();
@@ -252,40 +215,7 @@ export function NavigatorTree() {
     <View
       class="flex-1 bg-transparent"
       onContextMenu={(e) => openMenu(undefined, e.pagePosition)}
-      onMouseMove={(e) => {
-        if (!pendingDrag) return;
-        if (e.pressedButton !== "left") {
-          resetDrag();
-          return;
-        }
-        if (!draggingConn()) {
-          const dx = e.pagePosition.x - pendingDrag.startX;
-          const dy = e.pagePosition.y - pendingDrag.startY;
-          if (dx * dx + dy * dy >= 36) {
-            draggingConn.set({
-              connId: pendingDrag.connId,
-              name: pendingDrag.name,
-              currentGroupId: pendingDrag.currentGroupId,
-            });
-          }
-        }
-      }}
-      onMouseUp={() => commitDragDrop()}
-      onMouseLeave={() => {
-        if (draggingConn() || pendingDrag) resetDrag();
-      }}
     >
-      <If when={draggingConn()}>
-        {(drag) => (
-          <View class="flex-row items-center gap-1.5 border-b border-primary/30 bg-primary/12 px-2.5 py-1">
-            <Icon name="folder" size={12} tone="primary" />
-            <Text class="flex-1 truncate text-[11px] font-medium text-primary">
-              {t("navigator.drag_to_group", { name: drag().name })}
-            </Text>
-          </View>
-        )}
-      </If>
-
       <If when={connections().length > 0}>
         <NavTree
           items={treeItems()}
@@ -301,57 +231,10 @@ export function NavigatorTree() {
             const meta = metaMap.get(entry.id);
             const indent = entry.depth * 14;
             const nodeBusy = () => isNodeLoading(meta);
-            const isDropHighlight = () =>
-              Boolean(
-                draggingConn() &&
-                  meta?.type === "group" &&
-                  meta.groupId &&
-                  dropTarget() === meta.groupId,
-              );
-            const isBeingDragged = () =>
-              Boolean(
-                meta?.type === "connection" &&
-                  meta.connectionId &&
-                  draggingConn()?.connId === meta.connectionId,
-              );
             return (
               <View
-                class={`flex-1 flex-row items-center gap-1.5 rounded-[5px] px-1 ${
-                  isDropHighlight()
-                    ? "bg-primary/20 ring-1 ring-primary"
-                    : isBeingDragged()
-                      ? "opacity-45"
-                      : ""
-                }`}
-                style={{ paddingLeft: indent + 4 }}
-                onPressDown={(e) => {
-                  if (meta?.type === "connection" && meta.connectionId) {
-                    const cfg = getConnectionById(meta.connectionId);
-                    pendingDrag = {
-                      connId: meta.connectionId,
-                      name: meta.name,
-                      currentGroupId: cfg?.groupId ?? null,
-                      startX: e.pagePosition.x,
-                      startY: e.pagePosition.y,
-                    };
-                  }
-                }}
-                onMouseEnter={() => {
-                  if (draggingConn() && meta?.type === "group" && meta.groupId) {
-                    dropTarget.set(meta.groupId);
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (meta?.type === "group" && meta.groupId && dropTarget() === meta.groupId) {
-                    dropTarget.set(null);
-                  }
-                }}
-                onMouseUp={() => {
-                  if (draggingConn() && meta?.type === "group" && meta.groupId) {
-                    dropTarget.set(meta.groupId);
-                    commitDragDrop();
-                  }
-                }}
+                class="flex-1 flex-row items-center gap-1.5"
+                style={{ paddingLeft: indent }}
                 onContextMenu={(e) => {
                   selected.set(entry.id);
                   openMenu(meta, e.pagePosition);
@@ -402,32 +285,6 @@ export function NavigatorTree() {
           <Icon name="database" size={22} tone="muted-foreground" />
           <Text class="text-center text-xs text-muted-foreground">
             {t("navigator.empty_title")}
-          </Text>
-        </View>
-      </If>
-
-      <If when={Boolean(draggingConn()?.currentGroupId)}>
-        <View
-          class={`mx-2 mb-1.5 items-center justify-center rounded-[6px] border border-dashed px-2 py-1.5 ${
-            dropTarget() === "__ungroup__"
-              ? "border-primary bg-primary/15"
-              : "border-border bg-surface-subtle/50"
-          }`}
-          onMouseEnter={() => {
-            if (draggingConn()) dropTarget.set("__ungroup__");
-          }}
-          onMouseLeave={() => {
-            if (dropTarget() === "__ungroup__") dropTarget.set(null);
-          }}
-          onMouseUp={() => {
-            if (draggingConn()) {
-              dropTarget.set("__ungroup__");
-              commitDragDrop();
-            }
-          }}
-        >
-          <Text class="text-[11px] text-muted-foreground">
-            {t("navigator.drop_ungroup")}
           </Text>
         </View>
       </If>
