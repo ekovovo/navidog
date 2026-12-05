@@ -2372,11 +2372,65 @@ fn column_x(columns: &Columns, g: &Geo, display: usize) -> f32 {
 
 // What shows over the rows.
 
+fn cell_editor_overlay(dt: Dt) -> impl IntoElement {
+    let props = dt.props;
+    let active = move || {
+        props.editing_cell.get().is_some() && props.render_editor.with(Option::is_some)
+    };
+    when(active, move || {
+        let pos_dt = dt.clone();
+        let rect = computed(move || {
+            let pos = props.editing_cell.get()?;
+            pos_dt.layout_rev.get();
+            let g = pos_dt.geo();
+            let st = pos_dt.st.borrow();
+            let display = st.columns.display_of(pos.column as usize)?;
+            let x = column_x(&st.columns, &g, display);
+            let w = st.columns.width(display) as f32;
+            let y = (f64::from(pos.row) * f64::from(g.row_height) - g.cy) as f32;
+            let h = g.row_height;
+            Some((x, y, w, h))
+        });
+        let render_dt = dt.clone();
+        view()
+            .absolute()
+            .pointer_events(PointerEvents::Auto)
+            .style_when(move || rect.get().is_none(), |s| s.hidden())
+            .left(move || Length::from(px(rect.get().map_or(0.0, |r| r.0))))
+            .top(move || Length::from(px(rect.get().map_or(0.0, |r| r.1))))
+            .w(move || Length::from(px(rect.get().map_or(0.0, |r| r.2))))
+            .h(move || Length::from(px(rect.get().map_or(0.0, |r| r.3))))
+            .child(dynamic(move || {
+                let pos = props.editing_cell.get()?;
+                let render = props.render_editor.get()?;
+                let row = pos.row as usize;
+                let col = pos.column as usize;
+                let key = {
+                    let st = render_dt.st.borrow();
+                    st.defs.get(col)?.key.clone()
+                };
+                let cell = DataTableCell {
+                    row: pos.row,
+                    column: pos.column,
+                    key,
+                    text: render_dt.cell_text(row, col),
+                    selected: true,
+                };
+                Some(
+                    render
+                        .render(format!("cell-editor:{}:{}", pos.row, pos.column), cell)
+                        .flex_1(),
+                )
+            }))
+    })
+}
+
 fn overlays(dt: Dt) -> impl IntoElement {
     let props = dt.props;
     let empty_dt = dt.clone();
     let top_dt = dt.clone();
     let wheel_dt = dt.clone();
+    let editor_dt = dt.clone();
     let is_empty = move || empty_dt.row_count() == 0 && !empty_dt.props.loading.get();
     let loading = move || props.loading.get();
     view()
@@ -2385,7 +2439,9 @@ fn overlays(dt: Dt) -> impl IntoElement {
         .right_0()
         .bottom_0()
         .top(move || Length::from(px(top_dt.geo().header)))
+        .overflow_hidden()
         .pointer_events(PointerEvents::BoxNone)
+        .child(cell_editor_overlay(editor_dt))
         .child(when(is_empty, move || {
             part(
                 view()

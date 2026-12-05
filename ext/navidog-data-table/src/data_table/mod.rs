@@ -562,6 +562,12 @@ pub struct DataTableProps {
     pub render_cell: Prop<Option<Renderer<DataTableCell>>>,
     /// A title drawn by the app, across its cell.
     pub render_header_cell: Prop<Option<Renderer<DataTableHeaderCell>>>,
+    /// Active inline-edited cell coordinates; when set with `renderEditor`, floats the
+    /// editor above the hit layer at that cell's exact rect so pointer clicks inside the
+    /// input position the caret instead of hitting the table's selection layer.
+    pub editing_cell: Prop<Option<DataTableCellPosition>>,
+    /// Renders the interactive field editor over `editingCell`, above the table's hit layer.
+    pub render_editor: Prop<Option<Renderer<DataTableCell>>>,
     /// What shows when there are no rows.
     pub empty: Prop<Option<Slot>>,
     /// What shows over the rows while `loading`.

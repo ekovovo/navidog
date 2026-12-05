@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -25,13 +25,12 @@ import {
   loadingScopes,
   objectsByScope,
   openDesignerTab,
-  openMaintenanceTab,
-  openQueryTabForConnection,
   openTableTab,
   refreshAllObjects,
   scopeKey,
 } from "../../stores/connections";
 import { activeObjectCategory, type WorkspaceTab } from "../../stores/workspace";
+import { showObjectRowContextMenu } from "./objectContextMenu";
 
 export interface ObjectListViewProps {
   tab: WorkspaceTab;
@@ -179,97 +178,24 @@ export function ObjectListView(props: ObjectListViewProps) {
 
   const openRowContextMenu = (obj: ObjectSummary, pagePos: { x: number; y: number }) => {
     selectedName.set(obj.name);
-    const isTable = obj.kind === "table";
-    const isTableOrView = obj.kind === "table" || obj.kind === "view";
-    const sc = schema();
-    showContextMenu(
-      [
-        isTableOrView
-          ? { label: t("navigator.action_open_table"), onSelect: () => handleOpen(obj) }
-          : null,
-        {
-          label: t("navigator.action_design_table"),
-          onSelect: () =>
-            openDesignerTab(connId(), obj.kind, obj.name, db(), schema()),
-        },
-        isTableOrView
-          ? {
-              label: t("menu.new_query"),
-              onSelect: () =>
-                openQueryTabForConnection(
-                  connId(),
-                  db(),
-                  `SELECT * FROM ${sc ? `"${sc}".` : ""}"${obj.name}" LIMIT 100;`,
-                ),
-            }
-          : null,
-        { type: "separator" },
-        {
-          label: t("ctx.copy_name"),
-          onSelect: () => void Clipboard.writeText(obj.name),
-        },
-        isTableOrView
-          ? {
-              label: t("ctx.copy_select"),
-              onSelect: () =>
-                void Clipboard.writeText(`SELECT * FROM ${sc ? `"${sc}".` : ""}"${obj.name}";`),
-            }
-          : null,
-        {
-          label: t("ctx.copy_ddl"),
-          onSelect: () => {
-            void nativeApi
-              .objectDdl(connId(), obj.kind, obj.name, db(), schema())
-              .then((sql) => Clipboard.writeText(sql));
-          },
-        },
-        { type: "separator" },
-        isTable
-          ? {
-              label: t("common.duplicate"),
-              onSelect: () => {
-                duplicateName.set(`${obj.name}_copy`);
-                duplicateWithData.set(true);
-                duplicateOpen.set(true);
-              },
-            }
-          : null,
-        {
-          label: t("common.rename"),
-          onSelect: () => {
-            renameValue.set(obj.name);
-            renameOpen.set(true);
-          },
-        },
-        isTable
-          ? {
-              label: t("navigator.action_maintain"),
-              onSelect: () => openMaintenanceTab(connId(), obj.name, db(), schema()),
-            }
-          : null,
-        isTable
-          ? {
-              label: t("navigator.action_truncate_table"),
-              destructive: true,
-              onSelect: () => confirmAction.set("truncate"),
-            }
-          : null,
-        isTable
-          ? {
-              label: t("ctx.empty_table"),
-              destructive: true,
-              onSelect: () => confirmAction.set("empty"),
-            }
-          : null,
-        { type: "separator" },
-        {
-          label: t("common.delete"),
-          destructive: true,
-          onSelect: () => confirmAction.set("drop"),
-        },
-      ],
+    showObjectRowContextMenu({
+      obj,
+      connId: connId(),
+      db: db(),
+      schema: schema(),
       pagePos,
-    );
+      onOpen: handleOpen,
+      onStartRename: (o) => {
+        renameValue.set(o.name);
+        renameOpen.set(true);
+      },
+      onStartDuplicate: (o) => {
+        duplicateName.set(`${o.name}_copy`);
+        duplicateWithData.set(true);
+        duplicateOpen.set(true);
+      },
+      onRequestConfirm: (act) => confirmAction.set(act),
+    });
   };
 
   const formatBytes = (bytes: number | null | undefined): string => {

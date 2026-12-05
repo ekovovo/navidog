@@ -10,6 +10,11 @@ test("renders Navicat-aligned shell with pinned Objects tab and opens native Set
   await app.waitFor("Objects");
   assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
 
+  // Single-panel left & right sidebars must not display redundant dock title tabs
+  const visibleTexts = app.texts();
+  assert(!visibleTexts.includes("Connections"), "left sidebar should not render a redundant Connections dock title");
+  assert(!visibleTexts.includes("Info"), "right sidebar should not render a redundant Info dock title");
+
   // Open Settings from toolbar button -> opens native secondary <Window id="settings">
   await app.press("label:Settings…");
   await app.waitUntil(() => app.windowIds().includes("settings"));

@@ -10,8 +10,8 @@ function Root() {
       defaultSize={{ width: 1280, height: 800 }}
       titleBar={{
         style: "hidden",
-        height: 44,
-        ...(platform.os === "macos" ? { controlsOffset: { x: 16, y: 15 } } : {}),
+        height: 48,
+        ...(platform.os === "macos" ? { controlsOffset: { x: 16, y: 17 } } : {}),
       }}
       backdrop={platform.os === "macos" ? "sidebar" : "none"}
       minSize={{ width: 960, height: 620 }}

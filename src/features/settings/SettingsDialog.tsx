@@ -5,7 +5,6 @@ import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
-  Field,
   Icon,
   IconButton,
   ModalDialog,
@@ -22,19 +21,13 @@ import {
   settings,
   updateSettings,
   type LanguageMode,
-  type UpdateChannel,
 } from "../../stores/settings";
 import { settingsInitialTab, settingsOpen } from "../../stores/workspace";
-import {
-  applyUpdateOnQuit,
-  applyUpdateRestart,
-  downloadAvailableUpdate,
-  getAppVersionLabel,
-  runUpdateCheck,
-  updateStatus,
-} from "../../stores/updater";
-import { refreshVaultStatus, vaultStatus } from "../../stores/connections";
-import { nativeApi } from "../../lib/native";
+import { getAppVersionLabel } from "../../stores/updater";
+import { refreshVaultStatus } from "../../stores/connections";
+import { SecuritySettingsTab } from "./SecuritySettingsTab";
+import { SettingsGroup, SettingsItem } from "./SettingsShared";
+import { UpdatesSettingsTab } from "./UpdatesSettingsTab";
 
 type SettingsTab = "general" | "editor" | "security" | "updates" | "about";
 
@@ -53,56 +46,6 @@ const NAV_ITEMS: SidebarNavItem[] = [
   { id: "about", label: () => t("settings.tab_about"), icon: "info", tileBg: "#8E8E93" },
 ];
 
-/** macOS System Settings grouped section with continuous squircle corners (noop-inspired). */
-function SettingsGroup(props: {
-  title?: string;
-  footnote?: string;
-  children?: unknown;
-}) {
-  return (
-    <View class="gap-1.5">
-      {Boolean(props.title) && (
-        <Text class="px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-          {props.title}
-        </Text>
-      )}
-      <View
-        class="overflow-hidden border border-border bg-card"
-        style={{ borderRadius: 10, borderCurve: "continuous" }}
-      >
-        {props.children as any}
-      </View>
-      {Boolean(props.footnote) && (
-        <Text class="px-1 text-[11px] leading-4 text-muted-foreground">{props.footnote}</Text>
-      )}
-    </View>
-  );
-}
-
-/** Single row inside a SettingsGroup with optional top hairline divider. */
-function SettingsItem(props: {
-  label: string;
-  description?: string;
-  first?: boolean;
-  children?: unknown;
-}) {
-  return (
-    <View
-      class={`flex-row items-center justify-between gap-4 px-3.5 py-2.5 ${
-        props.first ? "" : "border-t border-hairline"
-      }`}
-    >
-      <View class="min-w-0 flex-1 gap-0.5">
-        <Text class="text-[13px] font-medium text-foreground">{props.label}</Text>
-        {Boolean(props.description) && (
-          <Text class="text-[11px] text-muted-foreground">{props.description}</Text>
-        )}
-      </View>
-      <View class="shrink-0">{props.children as any}</View>
-    </View>
-  );
-}
-
 /**
  * macOS System Settings style Preferences window.
  * Opens in a native secondary `<Window id="settings">` on desktop (falling back
@@ -110,88 +53,13 @@ function SettingsItem(props: {
  */
 export function SettingsDialog() {
   const tab = signal<SettingsTab>("general");
-  const currentMasterPwd = signal("");
-  const newMasterPwd = signal("");
-  const confirmMasterPwd = signal("");
-  const securityError = signal<string | null>(null);
-  const securityNotice = signal<string | null>(null);
-  const securityBusy = signal(false);
 
   effect(() => {
     if (settingsOpen()) {
       tab.set(settingsInitialTab());
       refreshVaultStatus();
-      securityError.set(null);
-      securityNotice.set(null);
-      currentMasterPwd.set("");
-      newMasterPwd.set("");
-      confirmMasterPwd.set("");
     }
   });
-
-  const handleSetOrChangeMaster = () => {
-    securityError.set(null);
-    securityNotice.set(null);
-    const next = newMasterPwd();
-    if (!next || next !== confirmMasterPwd()) {
-      securityError.set(t("security.password_mismatch"));
-      return;
-    }
-    securityBusy.set(true);
-    try {
-      const status = vaultStatus();
-      nativeApi.setMasterPassword(next, status.mode === "master" ? currentMasterPwd() : null);
-      refreshVaultStatus();
-      currentMasterPwd.set("");
-      newMasterPwd.set("");
-      confirmMasterPwd.set("");
-      securityNotice.set(t("security.updated_notice"));
-    } catch (err) {
-      securityError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      securityBusy.set(false);
-    }
-  };
-
-  const handleRemoveMaster = () => {
-    securityError.set(null);
-    securityNotice.set(null);
-    securityBusy.set(true);
-    try {
-      nativeApi.clearMasterPassword(currentMasterPwd());
-      refreshVaultStatus();
-      currentMasterPwd.set("");
-      newMasterPwd.set("");
-      confirmMasterPwd.set("");
-      securityNotice.set(t("security.updated_notice"));
-    } catch (err) {
-      securityError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      securityBusy.set(false);
-    }
-  };
-
-  const handleUnlockInSettings = () => {
-    securityError.set(null);
-    securityNotice.set(null);
-    securityBusy.set(true);
-    try {
-      nativeApi.unlockVault(currentMasterPwd());
-      refreshVaultStatus();
-      currentMasterPwd.set("");
-      securityNotice.set(t("security.status_unlocked"));
-    } catch (err) {
-      securityError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      securityBusy.set(false);
-    }
-  };
-
-  const handleLockVault = () => {
-    nativeApi.lockVault();
-    refreshVaultStatus();
-    securityNotice.set(t("security.status_locked"));
-  };
 
   const SettingsContent = () => {
     const win = currentWindow();
@@ -207,21 +75,23 @@ export function SettingsDialog() {
     };
 
     const versionInfo = getAppVersionLabel();
-    const upd = () => updateStatus();
-    const isCheckingOrDownloading = () => {
-      const k = upd().kind;
-      return k === "checking" || k === "downloading";
-    };
 
     return (
-      <View testID="settings-dialog" class="flex-1 flex-row bg-background">
+      <View
+        testID="settings-dialog"
+        class={`flex-1 flex-row ${isMac && desktopAvailable ? "bg-transparent" : "bg-background"}`}
+      >
         {/* Left translucent macOS System Settings sidebar */}
         <View
+          macos={
+            isMac && desktopAvailable
+              ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } }
+              : undefined
+          }
           class={`w-48 shrink-0 border-r border-hairline ${
-            isMac && desktopAvailable ? "bg-sidebar/80" : "bg-sidebar"
+            isMac && desktopAvailable ? "bg-transparent" : "bg-sidebar"
           }`}
         >
-          {/* Draggable top zone reserving traffic lights */}
           <View
             desktop={{ windowDrag: true }}
             class="h-11 flex-row items-center px-3"
@@ -234,9 +104,7 @@ export function SettingsDialog() {
                 <BaseButton
                   onPress={() => tab.set(item.id)}
                   class={`flex-row items-center gap-2.5 px-2.5 py-1.5 ${
-                    selected()
-                      ? "bg-primary/14"
-                      : "hover:bg-accent active:bg-accent"
+                    selected() ? "bg-primary/14" : "hover:bg-accent active:bg-accent"
                   }`}
                   style={{ borderRadius: 7, borderCurve: "continuous" }}
                 >
@@ -281,7 +149,6 @@ export function SettingsDialog() {
           </View>
 
           <Scroll class="flex-1" contentClass="gap-5 p-5">
-            {/* General tab */}
             {tab() === "general" && (
               <View class="gap-5">
                 <SettingsGroup title={t("settings.appearance")}>
@@ -362,7 +229,6 @@ export function SettingsDialog() {
               </View>
             )}
 
-            {/* Editor & Grid tab */}
             {tab() === "editor" && (
               <View class="gap-5">
                 <SettingsGroup title={t("settings.tab_editor")}>
@@ -430,256 +296,9 @@ export function SettingsDialog() {
               </View>
             )}
 
-            {/* Security / Single Master Key & Master Password tab */}
-            {tab() === "security" && (
-              <View class="gap-5">
-                <SettingsGroup
-                  title={t("security.title")}
-                  footnote={t("security.subtitle")}
-                >
-                  <SettingsItem
-                    label={t("security.mode_label")}
-                    description={t("security.stored_secrets", {
-                      count: vaultStatus().secretCount,
-                    })}
-                    first
-                  >
-                    <View class="flex-row items-center gap-2">
-                      <Badge
-                        label={
-                          vaultStatus().mode === "master"
-                            ? t("security.mode_master")
-                            : t("security.mode_machine")
-                        }
-                        tone="primary"
-                      />
-                      <Badge
-                        label={
-                          vaultStatus().locked
-                            ? t("security.status_locked")
-                            : t("security.status_unlocked")
-                        }
-                        tone={vaultStatus().locked ? "warning" : "success"}
-                      />
-                    </View>
-                  </SettingsItem>
+            {tab() === "security" && <SecuritySettingsTab />}
+            {tab() === "updates" && <UpdatesSettingsTab />}
 
-                  {vaultStatus().mode === "master" && !vaultStatus().locked && (
-                    <SettingsItem label={t("security.lock_cta")}>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        icon="lock"
-                        label={t("security.lock_cta")}
-                        onPress={handleLockVault}
-                      />
-                    </SettingsItem>
-                  )}
-                </SettingsGroup>
-
-                {/* Unlock form when locked */}
-                {vaultStatus().mode === "master" && vaultStatus().locked && (
-                  <SettingsGroup title={t("security.unlock_title")}>
-                    <View class="gap-3 p-3.5">
-                      <Field
-                        label={t("security.current_password")}
-                        value={currentMasterPwd()}
-                        onChange={(v: string) => currentMasterPwd.set(v)}
-                        masked
-                      />
-                      <View class="flex-row justify-end">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          busy={securityBusy()}
-                          label={t("security.unlock_cta")}
-                          onPress={handleUnlockInSettings}
-                        />
-                      </View>
-                    </View>
-                  </SettingsGroup>
-                )}
-
-                {/* Set / Change / Remove Master Password */}
-                {!vaultStatus().locked && (
-                  <SettingsGroup
-                    title={
-                      vaultStatus().mode === "master"
-                        ? t("security.change_master")
-                        : t("security.set_master")
-                    }
-                  >
-                    <View class="gap-3 p-3.5">
-                      {vaultStatus().mode === "master" && (
-                        <Field
-                          label={t("security.current_password")}
-                          value={currentMasterPwd()}
-                          onChange={(v: string) => currentMasterPwd.set(v)}
-                          masked
-                        />
-                      )}
-                      <Field
-                        label={t("security.new_password")}
-                        value={newMasterPwd()}
-                        onChange={(v: string) => newMasterPwd.set(v)}
-                        masked
-                      />
-                      <Field
-                        label={t("security.confirm_password")}
-                        value={confirmMasterPwd()}
-                        onChange={(v: string) => confirmMasterPwd.set(v)}
-                        masked
-                      />
-                      <View class="flex-row items-center justify-between pt-1">
-                        {vaultStatus().mode === "master" && (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            busy={securityBusy()}
-                            label={t("security.remove_master")}
-                            onPress={handleRemoveMaster}
-                          />
-                        )}
-                        <View class="flex-1" />
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          busy={securityBusy()}
-                          label={
-                            vaultStatus().mode === "master"
-                              ? t("security.change_master")
-                              : t("security.set_master")
-                          }
-                          onPress={handleSetOrChangeMaster}
-                        />
-                      </View>
-                    </View>
-                  </SettingsGroup>
-                )}
-
-                {securityError() && (
-                  <View
-                    class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
-                    style={{ borderRadius: 8, borderCurve: "continuous" }}
-                  >
-                    <Icon name="alert-triangle" size={14} tone="destructive" />
-                    <Text class="flex-1 text-xs text-destructive">{securityError()}</Text>
-                  </View>
-                )}
-
-                {securityNotice() && (
-                  <View
-                    class="flex-row items-center gap-2 border border-border bg-card px-3 py-2"
-                    style={{ borderRadius: 8, borderCurve: "continuous" }}
-                  >
-                    <Icon name="check" size={14} tone="success" />
-                    <Text class="flex-1 text-xs text-foreground">{securityNotice()}</Text>
-                  </View>
-                )}
-              </View>
-            )}
-
-            {/* Updates tab */}
-            {tab() === "updates" && (
-              <View class="gap-5">
-                <SettingsGroup title={t("settings.tab_updates")}>
-                  <SettingsItem label={t("settings.update_channel")} first>
-                    <View class="w-48">
-                      <Select
-                        accessibilityLabel={t("settings.update_channel")}
-                        value={settings().updateChannel}
-                        onChange={(v: string | null) =>
-                          updateSettings({ updateChannel: (v ?? "stable") as UpdateChannel })
-                        }
-                        options={[
-                          { value: "stable", label: t("settings.channel_stable") },
-                          { value: "nightly", label: t("settings.channel_nightly") },
-                        ]}
-                      />
-                    </View>
-                  </SettingsItem>
-
-                  <SettingsItem label={t("settings.auto_check_updates")}>
-                    <Switch
-                      checked={settings().autoCheckUpdates}
-                      onChange={(autoCheckUpdates: boolean) => updateSettings({ autoCheckUpdates })}
-                    />
-                  </SettingsItem>
-
-                  <SettingsItem
-                    label={t("settings.version_label", {
-                      version: versionInfo.version,
-                      build: versionInfo.build,
-                    })}
-                  >
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      busy={isCheckingOrDownloading()}
-                      label={t("settings.check_now")}
-                      onPress={() => void runUpdateCheck(false)}
-                    />
-                  </SettingsItem>
-                </SettingsGroup>
-
-                {upd().kind !== "idle" && (
-                  <View
-                    class="flex-row items-center justify-between gap-3 border border-border bg-card px-3.5 py-2.5"
-                    style={{ borderRadius: 10, borderCurve: "continuous" }}
-                  >
-                    <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="text-xs font-medium text-foreground">
-                        {(() => {
-                          const s = upd();
-                          switch (s.kind) {
-                            case "upToDate":
-                              return t("settings.update_up_to_date", { version: s.version });
-                            case "available":
-                              return t("settings.update_available", { version: s.update.version });
-                            case "downloading":
-                              return t("settings.update_downloading", { percent: s.percent });
-                            case "ready":
-                              return t("settings.update_ready_restart");
-                            case "dev":
-                              return t("settings.update_dev_notice");
-                            case "error":
-                              return t("settings.update_failed", { error: s.message });
-                            default:
-                              return "";
-                          }
-                        })()}
-                      </Text>
-                    </View>
-                    {upd().kind === "available" && (
-                      <Button
-                        variant="primary"
-                        size="xs"
-                        label={t("settings.install_and_restart")}
-                        onPress={() => void downloadAvailableUpdate()}
-                      />
-                    )}
-                    {upd().kind === "ready" && (
-                      <View class="flex-row items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          label={t("settings.install_on_quit")}
-                          onPress={() => void applyUpdateOnQuit()}
-                        />
-                        <Button
-                          variant="primary"
-                          size="xs"
-                          label={t("settings.install_and_restart")}
-                          onPress={() => void applyUpdateRestart()}
-                        />
-                      </View>
-                    )}
-                  </View>
-                )}
-              </View>
-            )}
-
-            {/* About tab */}
             {tab() === "about" && (
               <SettingsGroup>
                 <View class="items-center gap-3 px-6 py-8">

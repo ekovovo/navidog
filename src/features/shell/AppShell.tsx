@@ -1,64 +1,41 @@
 import { cleanup, platform, Text, View, type JSX } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { t } from "nsh/i18n";
-import {
-  Button,
-  DockWorkspace,
-  Icon,
-  IconButton,
-  LoadingIndicator,
-  MenuBar,
-  Separator,
-  WindowTitleBar,
-  type IconName,
-} from "../../components";
+import { DockWorkspace, Icon, IconButton, LoadingIndicator, type IconName } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
-import {
-  bindDesktopMenu,
-  bindGlobalShortcuts,
-  SHORTCUTS,
-  shortcutLabel,
-  triggerNewQuery,
-} from "../../lib/shortcuts";
+import { bindDesktopMenu, bindGlobalShortcuts, registerGlobalActionHandlers } from "../../lib/shortcuts";
 import {
   activeConnectionId,
   activeDatabase,
-  activeSchema,
   connectedStatus,
   connectingIds,
-  loadingScopes,
   loadConnectionStore,
+  loadingScopes,
+  openQueryTabForConnection,
 } from "../../stores/connections";
 import { bindSettingsEffects, hydrateSettings, settings } from "../../stores/settings";
 import { runUpdateCheck } from "../../stores/updater";
 import {
-  activeObjectCategory,
   activeTabId,
   closeAllWorkspaceTabs,
   closeOtherWorkspaceTabs,
   closeWorkspaceTab,
-  commandPaletteOpen,
   dockLayout,
   duplicateWorkspaceTab,
-  focusObjectsTab,
   hydrateWorkspace,
-  INSPECTOR_PANEL_ID,
+  inspectorSize,
   isInspectorOpen,
   isSidebarOpen,
-  NAVIGATOR_PANEL_ID,
   OBJECTS_HOME_TAB_ID,
-  openNewConnectionDialog,
-  openSettings,
-  quickOpenOpen,
   scheduleWorkspacePersist,
   setDockLayoutPersisted,
+  setInspectorSize,
+  setSidebarSize,
+  sidebarSize,
   statusInfo,
   tabsById,
-  toggleInspector,
-  toggleSidebar,
-  type ObjectCategoryKind,
   type WorkspaceTab,
 } from "../../stores/workspace";
-import { NavidogMark } from "../../theme/Mascot";
 import { CommandPalettes } from "../command-palette/CommandPalettes";
 import {
   ConnectionDialog,
@@ -74,6 +51,8 @@ import { ObjectListView } from "../objects/ObjectListView";
 import { QueryWorkbench } from "../query/QueryWorkbench";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { TableViewer } from "../table-viewer/TableViewer";
+import { TitleBar } from "./TitleBar";
+import { WelcomeSurface } from "./WelcomeSurface";
 
 export interface AppShellSlots {
   renderSidebar?: () => JSX.Element;
@@ -82,16 +61,12 @@ export interface AppShellSlots {
   renderOverlays?: () => JSX.Element;
 }
 
-const TOOLBAR_CATEGORIES: Array<{
-  kind: ObjectCategoryKind;
-  icon: IconName;
-  label: () => string;
-}> = [
-  { kind: "table", icon: "table", label: () => t("navigator.cat_tables") },
-  { kind: "view", icon: "eye", label: () => t("navigator.cat_views") },
-  { kind: "function", icon: "code", label: () => t("navigator.cat_functions") },
-  { kind: "trigger", icon: "zap", label: () => t("navigator.cat_triggers") },
-];
+const HOME_OBJECTS_TAB: WorkspaceTab = {
+  id: OBJECTS_HOME_TAB_ID,
+  kind: "objects",
+  title: "",
+  connectionId: "",
+};
 
 function tabIcon(tab: WorkspaceTab): IconName {
   switch (tab.kind) {
@@ -110,56 +85,11 @@ function tabIcon(tab: WorkspaceTab): IconName {
   }
 }
 
-/** Calm, focused empty canvas inside the pinned Objects tab when no connection is active. */
-function WelcomeSurface() {
-  const shortcuts = [
-    { label: t("command.cmd_new_connection"), key: shortcutLabel(SHORTCUTS.newConnection) },
-    { label: t("command.cmd_new_query"), key: shortcutLabel(SHORTCUTS.newQuery) },
-    { label: t("menu.quick_open"), key: shortcutLabel(SHORTCUTS.quickOpen) },
-    { label: t("menu.command_palette"), key: shortcutLabel(SHORTCUTS.commandPalette) },
-  ];
-
-  return (
-    <View class="flex-1 items-center justify-center bg-background p-8">
-      <View class="w-full max-w-sm items-center gap-4">
-        <NavidogMark size={56} />
-        <View class="items-center gap-1">
-          <Text class="text-base font-semibold text-foreground">{t("app.welcome_title")}</Text>
-          <Text class="text-center text-xs leading-5 text-muted-foreground">
-            {t("app.welcome_subtitle")}
-          </Text>
-        </View>
-
-        <View
-          class="mt-1 w-full border border-border bg-card p-3"
-          style={{ borderRadius: 10, borderCurve: "continuous" }}
-        >
-          <Text class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            {t("app.quick_shortcuts_title")}
-          </Text>
-          <View class="gap-1.5">
-            {shortcuts.map((item) => (
-              <View class="flex-row items-center justify-between">
-                <Text class="text-xs text-foreground">{item.label}</Text>
-                <View class="rounded bg-muted px-1.5 py-0.5">
-                  <Text class="font-mono text-[11px] text-muted-foreground">{item.key}</Text>
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-      </View>
-    </View>
-  );
+/** Keeps tab titles crisp without leaving trailing whitespace from CSS max-width ellipsis. */
+function formatTabLabel(title: string, maxChars = 24): string {
+  if (title.length <= maxChars) return title;
+  return `${title.slice(0, maxChars - 1)}…`;
 }
-
-/** Main unified macOS-style desktop shell aligned with Navicat + Apple HIG. */
-const HOME_OBJECTS_TAB: WorkspaceTab = {
-  id: OBJECTS_HOME_TAB_ID,
-  kind: "objects",
-  title: "",
-  connectionId: "",
-};
 
 /** Reactive pinned Objects tab content — swaps seamlessly between WelcomeSurface and ObjectListView. */
 function ObjectsHomePanel() {
@@ -175,325 +105,271 @@ function ObjectsHomePanel() {
   );
 }
 
+/** Compact bottom status bar with live connection dot, global loading indicator, and row/latency metrics. */
+function StatusBar() {
+  const globalBusyLabel = (): string | null => {
+    if (Object.keys(connectingIds()).length > 0) return t("app.connecting");
+    if (Object.keys(loadingScopes()).length > 0) return t("app.loading");
+    return null;
+  };
+
+  return (
+    <View
+      macos={{ backdrop: { material: "underWindowBackground", blending: "withinWindow", state: "followsWindowActiveState" } }}
+      class={`h-6 flex-row items-center justify-between border-t border-hairline px-3 ${
+        platform.os === "macos" ? "bg-surface-subtle/60" : "bg-surface-subtle"
+      }`}
+    >
+      <View class="flex-row items-center gap-2">
+        <View
+          class={`size-1.5 rounded-full ${
+            statusInfo().connected ? "bg-success" : "bg-muted-foreground/45"
+          }`}
+        />
+        <Text class="text-[11px] text-muted-foreground">
+          {statusInfo().connectionLabel ?? t("app.no_connection")}
+        </Text>
+        <If when={globalBusyLabel()}>
+          {(lbl) => <LoadingIndicator label={lbl()} class="ml-1" />}
+        </If>
+        <If when={statusInfo().message}>
+          {(msg) => <Text class="text-[11px] text-foreground">{msg()}</Text>}
+        </If>
+      </View>
+
+      <View class="flex-row items-center gap-3">
+        <If when={(statusInfo().pendingChanges ?? 0) > 0}>
+          <Text class="text-[11px] font-medium text-warning">
+            {t("shell.status_changes", { count: statusInfo().pendingChanges ?? 0 })}
+          </Text>
+        </If>
+        <If when={statusInfo().rowCount !== undefined}>
+          <Text
+            class="font-mono text-[11px] text-muted-foreground"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {t("shell.status_rows", { count: statusInfo().rowCount ?? 0 })}
+          </Text>
+        </If>
+        <If when={statusInfo().elapsedMs !== undefined}>
+          <Text
+            class="font-mono text-[11px] text-muted-foreground"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {t("shell.status_elapsed", { ms: statusInfo().elapsedMs ?? 0 })}
+          </Text>
+        </If>
+      </View>
+    </View>
+  );
+}
+
 export function AppShell(props: AppShellSlots) {
   bindSettingsEffects();
-  bindDesktopMenu();
-  loadConnectionStore();
-
-  void hydrateWorkspace();
   void hydrateSettings().then(() => {
     if (settings().autoCheckUpdates) {
       void runUpdateCheck(true);
     }
   });
+  void hydrateWorkspace();
+  loadConnectionStore();
+  bindDesktopMenu();
 
-  const unbindKeys = bindGlobalShortcuts();
-  cleanup(unbindKeys);
+  registerGlobalActionHandlers({
+    onNewQuery: () => openQueryTabForConnection(activeConnectionId(), activeDatabase()),
+  });
 
-  const isGlobalBusy = () =>
-    Object.keys(connectingIds()).length > 0 || Object.keys(loadingScopes()).length > 0;
+  const unbindShortcuts = bindGlobalShortcuts();
+  cleanup(unbindShortcuts);
 
-  const globalBusyLabel = () =>
-    Object.keys(connectingIds()).length > 0 ? t("app.connecting") : t("app.loading");
-
-  const openTabContextMenu = (panelId: string, pagePosition: { x: number; y: number }) => {
+  const openTabContextMenu = (panelId: string, pagePos: { x: number; y: number }) => {
     const isHome = panelId === OBJECTS_HOME_TAB_ID;
     const tab = tabsById()[panelId];
+    const hasOtherTabs = Object.keys(tabsById()).some((id) => id !== panelId);
     showContextMenu(
       [
-        {
-          label: t("menu.close_tab"),
-          shortcut: SHORTCUTS.closeTab,
-          disabled: isHome,
-          onSelect: () => closeWorkspaceTab(panelId),
-        },
+        !isHome
+          ? {
+              label: t("menu.close_tab"),
+              shortcut: "mod+w",
+              onSelect: () => closeWorkspaceTab(panelId),
+            }
+          : null,
         {
           label: t("menu.close_other_tabs"),
+          disabled: !hasOtherTabs,
           onSelect: () => closeOtherWorkspaceTabs(panelId),
         },
         {
           label: t("menu.close_all_tabs"),
+          disabled: Object.keys(tabsById()).length === 0,
           onSelect: () => closeAllWorkspaceTabs(),
         },
-        !isHome && tab ? { type: "separator" } : null,
-        !isHome && tab
+        tab
+          ? { type: "separator" as const }
+          : null,
+        tab
           ? {
               label: t("menu.duplicate_tab"),
               onSelect: () => duplicateWorkspaceTab(panelId),
             }
           : null,
       ],
-      pagePosition,
+      pagePos,
     );
   };
 
+  const isMac = platform.os === "macos";
+
   return (
-    <View class="flex-1 bg-background" testID="app-shell">
-      {/* Unified macOS-native title bar: nsh/base TitleBar auto-reserves traffic lights & window drag */}
-      <WindowTitleBar class="h-[44px] flex-row items-center justify-between border-b border-hairline bg-sidebar pr-3">
-        {/* Left: Sidebar toggle | New Connection + New Query | Navicat object category switcher */}
-        <View class="h-7 flex-row items-center gap-1">
-          {platform.os !== "macos" && (
-            <MenuBar
-              titleClass="h-6 rounded px-2 text-xs text-foreground hover:bg-accent"
-              popupClass="min-w-44 rounded-lg border border-border bg-popover p-1 shadow-lg"
-              itemClass="h-7 flex-row items-center justify-between rounded-[6px] px-2 text-xs text-popover-foreground hover:bg-accent focus:bg-accent"
-              shortcutClass="text-[11px] text-muted-foreground"
-              separatorClass="my-1 h-px bg-border"
-            />
-          )}
-          <IconButton
-            icon="sidebar-left"
-            size="sm"
-            active={isSidebarOpen()}
-            accessibilityLabel={t("menu.toggle_sidebar")}
-            tooltip={`${t("menu.toggle_sidebar")} (${shortcutLabel(SHORTCUTS.toggleSidebar)})`}
-            onPress={toggleSidebar}
-          />
-          <Separator vertical class="mx-1" />
-          <Button
-            variant="ghost"
-            size="xs"
-            icon="plus"
-            label={t("app.new_connection_cta")}
-            onPress={openNewConnectionDialog}
-          />
-          <Button
-            variant="ghost"
-            size="xs"
-            icon="terminal"
-            label={t("menu.new_query")}
-            onPress={triggerNewQuery}
-          />
-          <Separator vertical class="mx-1" />
-          <View class="flex-row items-center gap-0.5">
-            {TOOLBAR_CATEGORIES.map((cat) => {
-              const isSelected = () =>
-                activeTabId() === OBJECTS_HOME_TAB_ID && activeObjectCategory() === cat.kind;
-              return (
-                <Button
-                  variant={isSelected() ? "secondary" : "ghost"}
-                  size="xs"
-                  icon={cat.icon}
-                  label={cat.label()}
-                  onPress={() => focusObjectsTab(cat.kind)}
-                />
-              );
-            })}
-          </View>
-        </View>
+    <View
+      testID="navidog-shell"
+      class={`flex-1 ${isMac ? "bg-transparent" : "bg-background"}`}
+    >
+      <TitleBar />
 
-        {/* Center Spotlight-style quick jump bar */}
-        <Button
-          variant="outline"
-          size="sm"
-          icon="search"
-          onPress={() => quickOpenOpen.set(true)}
-          accessibilityLabel={t("menu.quick_open")}
-          class="mx-3 h-7 max-w-72 min-w-32 flex-1 justify-between bg-card/85 px-2.5 shadow-none"
+      {/* 3-pane native macOS split view: vibrant sidebars (no redundant single-dock headers) + center DockWorkspace */}
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="flex-1"
+        handleClass="w-px bg-hairline group-hover:w-[2px] group-hover:bg-primary/50 group-active:bg-primary transition-colors duration-120"
+      >
+        {/* Left Sidebar — native AppKit NSVisualEffectView sidebar material */}
+        <ResizablePanel
+          fixed
+          size={sidebarSize()}
+          minSize={196}
+          maxSize={420}
+          visible={isSidebarOpen()}
+          onResize={({ size }) => setSidebarSize(size)}
+          class={isMac ? "bg-transparent" : "bg-sidebar"}
         >
-          <Text class="flex-1 truncate text-xs text-muted-foreground">
-            {t("command.quick_open_placeholder")}
-          </Text>
-          <View class="rounded bg-muted px-1.5 py-0.5">
-            <Text class="font-mono text-[10px] text-muted-foreground">
-              {shortcutLabel(SHORTCUTS.quickOpen)}
-            </Text>
-          </View>
-        </Button>
-
-        {/* Right utilities: Command Palette, Settings | Inspector toggle */}
-        <View class="h-7 flex-row items-center gap-1">
-          <IconButton
-            icon="command"
-            size="sm"
-            accessibilityLabel={t("menu.command_palette")}
-            tooltip={`${t("menu.command_palette")} (${shortcutLabel(SHORTCUTS.commandPalette)})`}
-            onPress={() => commandPaletteOpen.set(true)}
-          />
-          <IconButton
-            icon="settings"
-            size="sm"
-            accessibilityLabel={t("menu.settings")}
-            tooltip={`${t("menu.settings")} (${shortcutLabel(SHORTCUTS.settings)})`}
-            onPress={() => openSettings("general")}
-          />
-          <Separator vertical class="mx-1" />
-          <IconButton
-            icon="sidebar-right"
-            size="sm"
-            active={isInspectorOpen()}
-            accessibilityLabel={t("menu.toggle_inspector")}
-            tooltip={`${t("menu.toggle_inspector")} (${shortcutLabel(SHORTCUTS.toggleInspector)})`}
-            onPress={toggleInspector}
-          />
-        </View>
-      </WindowTitleBar>
-
-      {/* Main dockable workspace */}
-      <DockWorkspace
-        layout={dockLayout()}
-        onLayoutChange={({ layout }) => setDockLayoutPersisted(layout)}
-        onPanelActiveChange={({ panel, active }) => {
-          if (active && panel !== NAVIGATOR_PANEL_ID && panel !== INSPECTOR_PANEL_ID) {
-            activeTabId.set(panel);
-            scheduleWorkspacePersist();
-          }
-        }}
-        onPanelRemove={({ panel }) => {
-          if (
-            panel !== NAVIGATOR_PANEL_ID &&
-            panel !== INSPECTOR_PANEL_ID &&
-            panel !== OBJECTS_HOME_TAB_ID
-          ) {
-            closeWorkspaceTab(panel);
-          }
-        }}
-        panels={[
-          { id: NAVIGATOR_PANEL_ID, closable: false, zoomable: false },
-          { id: INSPECTOR_PANEL_ID, closable: false, zoomable: false },
-          { id: OBJECTS_HOME_TAB_ID, closable: false, zoomable: false },
-        ]}
-        renderEmpty={() => <WelcomeSurface />}
-        renderTab={(dockTab) => {
-          if (dockTab.panel === NAVIGATOR_PANEL_ID) {
-            return (
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="database" size={12} tone="muted-foreground" />
-                <Text class="text-xs font-medium text-foreground">
-                  {t("shell.sidebar_title")}
-                </Text>
-              </View>
-            );
-          }
-          if (dockTab.panel === INSPECTOR_PANEL_ID) {
-            return (
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="info" size={12} tone="muted-foreground" />
-                <Text class="text-xs font-medium text-foreground">
-                  {t("shell.inspector_title")}
-                </Text>
-              </View>
-            );
-          }
-          if (dockTab.panel === OBJECTS_HOME_TAB_ID) {
-            return (
-              <View
-                class="flex-row items-center gap-1.5"
-                onContextMenu={(e) => openTabContextMenu(OBJECTS_HOME_TAB_ID, e.pagePosition)}
-              >
-                <Icon name="layers" size={12} tone="primary" />
-                <Text class="text-xs font-medium text-foreground">
-                  {t("app.objects_tab")}
-                </Text>
-              </View>
-            );
-          }
-          const tab = tabsById()[dockTab.panel];
-          return (
-            <View
-              class="flex-row items-center gap-1.5"
-              onContextMenu={(e) => openTabContextMenu(dockTab.panel, e.pagePosition)}
-            >
-              {tab && (
-                <>
-                  <Icon name={tabIcon(tab)} size={12} tone="muted-foreground" />
-                  <Text class="max-w-44 truncate text-xs text-foreground">
-                    {tab.title}
-                  </Text>
-                  {tab.dirty && <View class="size-1.5 rounded-full bg-primary" />}
-                </>
-              )}
-              <IconButton
-                icon="x"
-                size="xs"
-                accessibilityLabel={t("menu.close_tab")}
-                onPress={() => closeWorkspaceTab(dockTab.panel)}
-              />
-            </View>
-          );
-        }}
-        renderPanel={(panel) => {
-          if (panel.id === NAVIGATOR_PANEL_ID) {
-            return props.renderSidebar ? props.renderSidebar() : <NavigatorTree />;
-          }
-          if (panel.id === INSPECTOR_PANEL_ID) {
-            return props.renderInspector ? props.renderInspector() : <InspectorPanel />;
-          }
-          if (panel.id === OBJECTS_HOME_TAB_ID) {
-            return <ObjectsHomePanel />;
-          }
-          const tab = tabsById()[panel.id];
-          if (!tab) return <WelcomeSurface />;
-          if (props.renderTabContent) return props.renderTabContent(tab);
-          switch (tab.kind) {
-            case "objects":
-              return <ObjectListView tab={tab} />;
-            case "table":
-              return <TableViewer tab={tab} />;
-            case "query":
-              return <QueryWorkbench tab={tab} />;
-            case "table-designer":
-              return <TableDesigner tab={tab} />;
-            case "object-designer":
-              return <ObjectDdlDesigner tab={tab} />;
-            case "maintenance":
-              return <MaintenanceView tab={tab} />;
-          }
-        }}
-      />
-
-      {/* Compact status bar with live global loading indicator */}
-      <View class="h-6 flex-row items-center justify-between border-t border-hairline bg-surface-subtle px-3">
-        <View class="flex-row items-center gap-2">
           <View
-            class={`size-1.5 rounded-full ${
-              statusInfo().connected ? "bg-success" : "bg-muted-foreground/50"
-            }`}
-          />
-          <Text class="text-[11px] text-muted-foreground">
-            {statusInfo().connectionLabel ?? t("app.no_connection")}
-          </Text>
-          {isGlobalBusy() && (
-            <>
-              <Separator vertical class="h-3" />
-              <LoadingIndicator label={globalBusyLabel()} />
-            </>
-          )}
-          {!isGlobalBusy() && statusInfo().message && (
-            <>
-              <Separator vertical class="h-3" />
-              <Text class="text-[11px] text-muted-foreground">{statusInfo().message}</Text>
-            </>
-          )}
-        </View>
+            macos={
+              isMac
+                ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } }
+                : undefined
+            }
+            class={`flex-1 ${isMac ? "bg-transparent" : "bg-sidebar"}`}
+          >
+            {props.renderSidebar ? props.renderSidebar() : <NavigatorTree />}
+          </View>
+        </ResizablePanel>
 
-        <View class="flex-row items-center gap-3">
-          {Boolean(statusInfo().pendingChanges && statusInfo().pendingChanges! > 0) && (
-            <Text class="text-[11px] font-medium text-warning">
-              {t("shell.status_changes", { count: statusInfo().pendingChanges ?? 0 })}
-            </Text>
-          )}
-          {statusInfo().rowCount !== undefined && (
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {t("shell.status_rows", { count: statusInfo().rowCount ?? 0 })}
-            </Text>
-          )}
-          {statusInfo().elapsedMs !== undefined && (
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {t("shell.status_elapsed", { ms: statusInfo().elapsedMs ?? 0 })}
-            </Text>
-          )}
-        </View>
-      </View>
+        {/* Center Document Workspace — full multi-tab + drag-to-split DockArea */}
+        <ResizablePanel minSize={360} class="flex-1 bg-background">
+          <DockWorkspace
+            layout={dockLayout()}
+            onLayoutChange={({ layout }) => setDockLayoutPersisted(layout)}
+            onPanelActiveChange={({ panel, active }) => {
+              if (active) {
+                activeTabId.set(panel);
+                scheduleWorkspacePersist();
+              }
+            }}
+            onPanelRemove={({ panel }) => {
+              if (panel !== OBJECTS_HOME_TAB_ID) {
+                closeWorkspaceTab(panel);
+              }
+            }}
+            panels={[{ id: OBJECTS_HOME_TAB_ID, closable: false, zoomable: false }]}
+            renderEmpty={() => <WelcomeSurface />}
+            renderTab={(dockTab) => {
+              if (dockTab.panel === OBJECTS_HOME_TAB_ID) {
+                return (
+                  <View
+                    class="flex-row items-center gap-1.5"
+                    onContextMenu={(e) => openTabContextMenu(OBJECTS_HOME_TAB_ID, e.pagePosition)}
+                  >
+                    <Icon name="layers" size={12} tone="primary" />
+                    <Text class="text-xs font-medium text-foreground">
+                      {t("app.objects_tab")}
+                    </Text>
+                  </View>
+                );
+              }
+              const tab = tabsById()[dockTab.panel];
+              return (
+                <View
+                  class="flex-row items-center gap-1"
+                  onContextMenu={(e) => openTabContextMenu(dockTab.panel, e.pagePosition)}
+                >
+                  {tab && (
+                    <>
+                      <Icon name={tabIcon(tab)} size={12} tone="muted-foreground" />
+                      <Text class="text-xs text-foreground">
+                        {formatTabLabel(tab.title)}
+                      </Text>
+                      {tab.dirty && <View class="size-1.5 rounded-full bg-primary" />}
+                    </>
+                  )}
+                  <IconButton
+                    icon="x"
+                    size="xs"
+                    accessibilityLabel={t("menu.close_tab")}
+                    onPress={() => closeWorkspaceTab(dockTab.panel)}
+                    class="size-4 rounded-[4px]"
+                  />
+                </View>
+              );
+            }}
+            renderPanel={(panel) => {
+              if (panel.id === OBJECTS_HOME_TAB_ID) {
+                return <ObjectsHomePanel />;
+              }
+              const tab = tabsById()[panel.id];
+              if (!tab) return <WelcomeSurface />;
+              if (props.renderTabContent) return props.renderTabContent(tab);
+              switch (tab.kind) {
+                case "objects":
+                  return <ObjectListView tab={tab} />;
+                case "table":
+                  return <TableViewer tab={tab} />;
+                case "query":
+                  return <QueryWorkbench tab={tab} />;
+                case "table-designer":
+                  return <TableDesigner tab={tab} />;
+                case "object-designer":
+                  return <ObjectDdlDesigner tab={tab} />;
+                case "maintenance":
+                  return <MaintenanceView tab={tab} />;
+              }
+            }}
+          />
+        </ResizablePanel>
+
+        {/* Right Inspector — native AppKit NSVisualEffectView sidebar material */}
+        <ResizablePanel
+          fixed
+          size={inspectorSize()}
+          minSize={220}
+          maxSize={440}
+          visible={isInspectorOpen()}
+          onResize={({ size }) => setInspectorSize(size)}
+          class={isMac ? "bg-transparent" : "bg-sidebar"}
+        >
+          <View
+            macos={
+              isMac
+                ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } }
+                : undefined
+            }
+            class={`flex-1 ${isMac ? "bg-transparent" : "bg-sidebar"}`}
+          >
+            {props.renderInspector ? props.renderInspector() : <InspectorPanel />}
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <StatusBar />
 
       {/* Global overlays & native secondary windows */}
+      <CommandPalettes />
       <SettingsDialog />
       <ConnectionDialog />
       <PasswordPromptDialog />
       <MasterUnlockDialog />
       <CreateDbSchemaDialog />
-      <CommandPalettes />
       {props.renderOverlays?.()}
     </View>
   );

@@ -34,7 +34,8 @@ export function CommandDialog(props: CommandDialogProps) {
     >
       <View
         testID={props.testID}
-        class="w-[560px] max-h-[440px] overflow-hidden border border-border/80 bg-popover shadow-2xl"
+        macos={{ backdrop: { material: "popover", blending: "behindWindow", state: "active" } }}
+        class="w-[560px] max-h-[440px] overflow-hidden border border-border bg-popover shadow-2xl"
         style={{
           borderRadius: 14,
           borderCurve: "continuous",

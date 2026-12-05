@@ -1,20 +1,13 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { DataTableSelection } from "navidog-data-table";
 import {
   Badge,
   Button,
-  CodeEditor,
   DataGrid,
-  DrawerSheet,
   Icon,
   IconButton,
   LoadingIndicator,
-  ModalDialog,
-  Select,
-  Separator,
-  Tabs,
-  TextInput,
   type StagedRowVisuals,
 } from "../../components";
 import {
@@ -23,7 +16,6 @@ import {
   parseCellFromInput,
   type CellValue,
   type FilterCondition,
-  type FilterOperator,
   type PageResult,
   type RowChange,
   type SortSpec,
@@ -38,33 +30,14 @@ import {
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
+import { TableBottomBar } from "./TableBottomBar";
+import { TableDialogs } from "./TableDialogs";
+import { TableFilterBar } from "./TableFilterBar";
 
 interface PendingInsertRow {
   tempId: number;
   cells: CellValue[];
 }
-
-const FILTER_OPERATORS: Array<{ value: FilterOperator; label: string }> = [
-  { value: "eq", label: "=" },
-  { value: "neq", label: "!=" },
-  { value: "gt", label: ">" },
-  { value: "gte", label: ">=" },
-  { value: "lt", label: "<" },
-  { value: "lte", label: "<=" },
-  { value: "contains", label: "CONTAINS" },
-  { value: "startsWith", label: "STARTS WITH" },
-  { value: "endsWith", label: "ENDS WITH" },
-  { value: "isNull", label: "IS NULL" },
-  { value: "isNotNull", label: "IS NOT NULL" },
-  { value: "in", label: "IN (...)" },
-];
-
-const PAGE_SIZE_OPTIONS = [
-  { value: "100", label: "100" },
-  { value: "500", label: "500" },
-  { value: "1000", label: "1000" },
-  { value: "5000", label: "5000" },
-];
 
 function bytesToHexDump(bytes: number[]): string {
   const lines: string[] = [];
@@ -565,100 +538,23 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         </View>
       </View>
 
-      {/* Hybrid filter bar: quick raw WHERE + expandable visual wizard */}
-      <View class="border-b border-border bg-surface-subtle/60 px-3 py-1.5">
-        <View class="flex-row items-center gap-2">
-          <Text class="font-mono text-[11px] font-semibold text-muted-foreground">WHERE</Text>
-          <TextInput
-            value={rawWhere()}
-            onChange={(v) => rawWhere.set(v)}
-            onSubmit={applyFilters}
-            placeholder={t("grid.where_placeholder")}
-            monospace
-            class="flex-1"
-          />
-          <Button size="xs" variant="primary" label={t("grid.apply_filter")} onPress={applyFilters} />
-          <If when={appliedRawWhere() || appliedFilters().length > 0 || rawWhere()}>
-            <Button size="xs" variant="ghost" label={t("grid.clear_filter")} onPress={clearFilters} />
-          </If>
-        </View>
-
-        <If when={wizardOpen()}>
-          <View class="mt-2 gap-1.5 rounded-md border border-border bg-background p-2">
-            <View class="flex-row items-center justify-between">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-[11px] font-medium text-muted-foreground">
-                  {t("grid.filter_wizard")}
-                </Text>
-                <Select
-                  value={filterCombinator()}
-                  options={[
-                    { value: "and", label: "Match ALL (AND)" },
-                    { value: "or", label: "Match ANY (OR)" },
-                  ]}
-                  onChange={(v) => filterCombinator.set(v as "and" | "or")}
-                  accessibilityLabel="Filter combinator"
-                />
-              </View>
-              <Button size="xs" variant="outline" icon="plus" label={t("grid.add_condition")} onPress={addFilterDraft} />
-            </View>
-
-            <Each of={filterDrafts()} key={(_, idx) => String(idx)}>
-              {(cond, idx) => (
-                <View class="flex-row items-center gap-1.5">
-                  <Select
-                    value={cond().column}
-                    options={(pageData()?.columns ?? []).map((c) => ({
-                      value: c.name,
-                      label: c.name,
-                    }))}
-                    onChange={(col) =>
-                      filterDrafts.update((list) =>
-                        list.map((it, i) => (i === idx() ? { ...it, column: col ?? "" } : it)),
-                      )
-                    }
-                    accessibilityLabel="Filter column"
-                  />
-                  <Select
-                    value={cond().operator}
-                    options={FILTER_OPERATORS}
-                    onChange={(op) =>
-                      filterDrafts.update((list) =>
-                        list.map((it, i) =>
-                          i === idx() ? { ...it, operator: op as FilterOperator } : it,
-                        ),
-                      )
-                    }
-                    accessibilityLabel="Filter operator"
-                  />
-                  <If when={cond().operator !== "isNull" && cond().operator !== "isNotNull"}>
-                    <TextInput
-                      value={cond().value ?? ""}
-                      onChange={(val) =>
-                        filterDrafts.update((list) =>
-                          list.map((it, i) => (i === idx() ? { ...it, value: val } : it)),
-                        )
-                      }
-                      onSubmit={applyFilters}
-                      placeholder={t("common.value")}
-                      monospace
-                      class="flex-1"
-                    />
-                  </If>
-                  <IconButton
-                    icon="x"
-                    size="xs"
-                    accessibilityLabel={t("common.remove")}
-                    onPress={() =>
-                      filterDrafts.update((list) => list.filter((_, i) => i !== idx()))
-                    }
-                  />
-                </View>
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
+      <TableFilterBar
+        rawWhere={rawWhere()}
+        onRawWhereChange={(v) => rawWhere.set(v)}
+        hasActiveFilter={Boolean(appliedRawWhere() || appliedFilters().length > 0 || rawWhere())}
+        wizardOpen={wizardOpen()}
+        combinator={filterCombinator()}
+        onCombinatorChange={(v) => filterCombinator.set(v)}
+        drafts={filterDrafts()}
+        columns={pageData()?.columns ?? []}
+        onAddDraft={addFilterDraft}
+        onUpdateDraft={(idx, patch) =>
+          filterDrafts.update((list) => list.map((it, i) => (i === idx ? { ...it, ...patch } : it)))
+        }
+        onRemoveDraft={(idx) => filterDrafts.update((list) => list.filter((_, i) => i !== idx))}
+        onApply={applyFilters}
+        onClear={clearFilters}
+      />
 
       {/* Warnings / Errors */}
       <If when={!isView() && pageData() && !hasPrimaryKey()}>
@@ -702,217 +598,76 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         onDeleteRows={canEdit() ? deleteRowsByIndex : undefined}
       />
 
-      {/* Navicat-style Bottom Action + Live SQL + Pagination Footer */}
-      <View class="flex-row items-center justify-between gap-2 border-t border-hairline bg-surface-subtle px-2.5 py-1">
-        {/* Left: Row actions (+, -, apply ✓, discard ✕, preview SQL, reload ↻) */}
-        <View class="flex-row items-center gap-0.5">
-          <If when={!isView()}>
-            <IconButton
-              icon="plus"
-              size="xs"
-              accessibilityLabel={t("grid.add_row")}
-              tooltip={t("grid.add_row")}
-              onPress={addNewRow}
-            />
-            <IconButton
-              icon="trash"
-              size="xs"
-              disabled={selectedRows().length === 0}
-              accessibilityLabel={t("grid.delete_rows")}
-              tooltip={t("grid.delete_rows")}
-              onPress={deleteSelectedRows}
-            />
-            <Separator vertical class="mx-1 h-3.5" />
-            <IconButton
-              icon="check"
-              size="xs"
-              disabled={pendingChangeCount() === 0 || applying()}
-              accessibilityLabel={t("grid.apply_changes")}
-              tooltip={t("grid.apply_changes")}
-              onPress={() => void applyStagedChanges()}
-            />
-            <IconButton
-              icon="x"
-              size="xs"
-              disabled={pendingChangeCount() === 0 || applying()}
-              accessibilityLabel={t("grid.discard_changes")}
-              tooltip={t("grid.discard_changes")}
-              onPress={discardChanges}
-            />
-            <If when={pendingChangeCount() > 0}>
-              <Button
-                size="xs"
-                variant="ghost"
-                label={`${t("common.preview_sql")} (${pendingChangeCount()})`}
-                onPress={openSqlPreview}
-              />
-            </If>
-            <Separator vertical class="mx-1 h-3.5" />
-          </If>
-          <IconButton
-            icon="refresh"
-            size="xs"
-            disabled={loading()}
-            accessibilityLabel={t("common.refresh")}
-            tooltip={t("common.refresh")}
-            onPress={() => void loadPage()}
-          />
-        </View>
+      <TableBottomBar
+        isView={isView()}
+        selectedRowCount={selectedRows().length}
+        pendingChangeCount={pendingChangeCount()}
+        loading={loading()}
+        applying={applying()}
+        liveSqlPreview={liveSqlPreview()}
+        page={page()}
+        pageSize={pageSize()}
+        fromRow={fromRow()}
+        toRow={toRow()}
+        totalRows={totalRows()}
+        hasNextPage={hasNextPage()}
+        elapsedMs={pageData()?.elapsedMs ?? null}
+        onAddRow={addNewRow}
+        onDeleteSelected={deleteSelectedRows}
+        onApplyChanges={() => void applyStagedChanges()}
+        onDiscardChanges={discardChanges}
+        onPreviewSql={openSqlPreview}
+        onRefresh={() => void loadPage()}
+        onPrevPage={() => page.update((p) => Math.max(1, p - 1))}
+        onNextPage={() => page.update((p) => p + 1)}
+        onPageSizeChange={(size) => {
+          page.set(1);
+          pageSize.set(size);
+        }}
+      />
 
-        {/* Center: Live SQL preview (Navicat style) */}
-        <Text class="min-w-0 flex-1 truncate px-2 text-center font-mono text-[10.5px] text-muted-foreground">
-          {liveSqlPreview()}
-        </Text>
-
-        {/* Right: Pagination + page size + elapsed time */}
-        <View class="flex-row items-center gap-1.5">
-          <IconButton
-            icon="chevron-left"
-            size="xs"
-            disabled={page() <= 1 || loading()}
-            accessibilityLabel={t("grid.prev_page")}
-            onPress={() => page.update((p) => Math.max(1, p - 1))}
-          />
-          <Text class="font-mono text-[11px] text-muted-foreground">
-            {totalRows() != null
-              ? t("grid.page_info", {
-                  page: page(),
-                  from: fromRow(),
-                  to: toRow(),
-                  total: totalRows()!,
-                })
-              : t("grid.page_info_unknown", {
-                  page: page(),
-                  from: fromRow(),
-                  to: toRow(),
-                })}
-          </Text>
-          <IconButton
-            icon="chevron-right"
-            size="xs"
-            disabled={!hasNextPage() || loading()}
-            accessibilityLabel={t("grid.next_page")}
-            onPress={() => page.update((p) => p + 1)}
-          />
-          <Select
-            value={String(pageSize())}
-            options={PAGE_SIZE_OPTIONS}
-            onChange={(v) => {
-              page.set(1);
-              pageSize.set(Number(v) || 1000);
-            }}
-            accessibilityLabel="Page size"
-          />
-          <If when={pageData()?.elapsedMs != null}>
-            <Text class="font-mono text-[10.5px] text-muted-foreground">
-              {t("shell.status_elapsed", { ms: pageData()!.elapsedMs })}
-            </Text>
-          </If>
-        </View>
-      </View>
-
-      {/* Preview SQL Modal */}
-      <ModalDialog
-        open={previewOpen()}
-        onClose={() => previewOpen.set(false)}
-        title={t("grid.preview_changes_title")}
-        size="lg"
-        footer={
-          <View class="flex-row items-center justify-end gap-2">
-            <Button variant="ghost" label={t("common.cancel")} onPress={() => previewOpen.set(false)} />
-            <Button
-              variant="primary"
-              busy={applying()}
-              label={t("grid.apply_changes")}
-              onPress={() => void applyStagedChanges()}
-            />
-          </View>
-        }
-      >
-        <View class="h-72 overflow-hidden rounded-md border border-border">
-          <CodeEditor
-            value={previewSqlLines().join(";\n\n") + (previewSqlLines().length > 0 ? ";" : "")}
-            language="sql"
-            readOnly
-          />
-        </View>
-      </ModalDialog>
-
-      {/* Cell Value Drawer (Text / JSON / Hex) */}
-      <DrawerSheet
-        open={drawerCell() !== null}
-        onClose={() => drawerCell.set(null)}
-        title={
+      <TableDialogs
+        previewOpen={previewOpen()}
+        onClosePreview={() => previewOpen.set(false)}
+        previewSqlLines={previewSqlLines()}
+        applying={applying()}
+        onApplyStaged={() => void applyStagedChanges()}
+        drawerOpen={drawerCell() !== null}
+        onCloseDrawer={() => drawerCell.set(null)}
+        drawerTitle={
           drawerCell()
             ? `${t("grid.value_drawer_title")}: ${
                 pageData()?.columns[drawerCell()!.col]?.name ?? ""
               } (Row ${drawerCell()!.row + 1})`
             : t("grid.value_drawer_title")
         }
-      >
-        <View class="flex-1 gap-3">
-          <Tabs
-            value={drawerFormat()}
-            items={[
-              { id: "text", label: t("grid.value_format_text") },
-              { id: "json", label: t("grid.value_format_json") },
-              { id: "hex", label: t("grid.value_format_hex") },
-            ]}
-            onChange={(fmt) => {
-              const target = drawerCell();
-              const nextFmt = fmt as "text" | "json" | "hex";
-              drawerFormat.set(nextFmt);
-              if (!target) return;
-              const cell = mergedRows()[target.row]?.[target.col];
-              if (nextFmt === "json") {
-                drawerText.set(tryPrettyJson(drawerText()).formatted);
-              } else if (nextFmt === "hex") {
-                if (cell?.type === "bytes") {
-                  drawerText.set(bytesToHexDump(cell.value));
-                } else {
-                  const bytes = Array.from(drawerText()).map((ch) => ch.charCodeAt(0) & 0xff);
-                  drawerText.set(bytesToHexDump(bytes));
-                }
-              }
-            }}
-          />
-
-          <View class="flex-1 overflow-hidden rounded-md border border-border">
-            <If when={drawerFormat() === "hex"}>
-              <Scroll class="flex-1 bg-surface-subtle p-3">
-                <Text class="font-mono text-xs leading-5 text-foreground">{drawerText()}</Text>
-              </Scroll>
-            </If>
-            <If when={drawerFormat() !== "hex"}>
-              <CodeEditor
-                value={drawerText()}
-                language={drawerFormat() === "json" ? "json" : "plain"}
-                readOnly={!canEdit()}
-                onChange={({ value }) => drawerText.set(value)}
-              />
-            </If>
-          </View>
-
-          <If when={canEdit() && drawerFormat() !== "hex"}>
-            <View class="flex-row items-center justify-between">
-              <Button
-                size="sm"
-                variant="ghost"
-                label={t("grid.set_null")}
-                onPress={() => {
-                  const target = drawerCell();
-                  if (target) handleCellEdit(target.row, target.col, { type: "null" });
-                  drawerCell.set(null);
-                }}
-              />
-              <View class="flex-row items-center gap-2">
-                <Button size="sm" variant="ghost" label={t("common.cancel")} onPress={() => drawerCell.set(null)} />
-                <Button size="sm" variant="primary" label={t("common.apply")} onPress={saveDrawerValue} />
-              </View>
-            </View>
-          </If>
-        </View>
-      </DrawerSheet>
+        drawerFormat={drawerFormat()}
+        onChangeDrawerFormat={(nextFmt) => {
+          const target = drawerCell();
+          drawerFormat.set(nextFmt);
+          if (!target) return;
+          const cell = mergedRows()[target.row]?.[target.col];
+          if (nextFmt === "json") {
+            drawerText.set(tryPrettyJson(drawerText()).formatted);
+          } else if (nextFmt === "hex") {
+            if (cell?.type === "bytes") {
+              drawerText.set(bytesToHexDump(cell.value));
+            } else {
+              const bytes = Array.from(drawerText()).map((ch) => ch.charCodeAt(0) & 0xff);
+              drawerText.set(bytesToHexDump(bytes));
+            }
+          }
+        }}
+        drawerText={drawerText()}
+        onChangeDrawerText={(v) => drawerText.set(v)}
+        canEdit={canEdit()}
+        onSetDrawerNull={() => {
+          const target = drawerCell();
+          if (target) handleCellEdit(target.row, target.col, { type: "null" });
+          drawerCell.set(null);
+        }}
+        onSaveDrawer={saveDrawerValue}
+      />
     </View>
   );
 }

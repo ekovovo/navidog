@@ -8,8 +8,6 @@ import {
   Icon,
   IconButton,
   LoadingIndicator,
-  Select,
-  Separator,
   Tabs,
   TextInput,
 } from "../../components";
@@ -28,26 +26,7 @@ import {
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { connections, refreshAllObjects } from "../../stores/connections";
 import { activeTabId, updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
-
-const FK_ACTIONS = [
-  { value: "", label: "Default" },
-  { value: "NO ACTION", label: "NO ACTION" },
-  { value: "RESTRICT", label: "RESTRICT" },
-  { value: "CASCADE", label: "CASCADE" },
-  { value: "SET NULL", label: "SET NULL" },
-  { value: "SET DEFAULT", label: "SET DEFAULT" },
-];
-
-const TRIGGER_TIMINGS = [
-  { value: "BEFORE", label: "BEFORE" },
-  { value: "AFTER", label: "AFTER" },
-];
-
-const TRIGGER_EVENTS = [
-  { value: "INSERT", label: "INSERT" },
-  { value: "UPDATE", label: "UPDATE" },
-  { value: "DELETE", label: "DELETE" },
-];
+import { DesignerSubTabs } from "./DesignerSubTabs";
 
 function defaultTypeForDialect(dialect: Dialect): string {
   if (dialect === "sqlite") return "TEXT";
@@ -534,319 +513,34 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
         </View>
       </If>
 
-      {/* INDEXES TAB */}
-      <If when={activeSection() === "indexes"}>
-        <View class="flex-1">
-          <View class="flex-row justify-end border-b border-border/60 px-3 py-1.5">
-            <Button size="xs" variant="outline" icon="plus" label={t("designer.add_index")} onPress={addIndex} />
-          </View>
-          <Scroll class="flex-1 p-3">
-            <View class="gap-2">
-              <Each of={draft().indexes} key={(_, i) => String(i)}>
-                {(idxItem, i) => (
-                  <View class="flex-row flex-wrap items-center gap-2 rounded-md border border-border bg-surface-subtle/40 p-2">
-                    <TextInput
-                      value={idxItem().name}
-                      onChange={(v) => updateIndex(i(), { name: v })}
-                      placeholder={t("designer.idx_name")}
-                      monospace
-                      class="w-44"
-                    />
-                    <TextInput
-                      value={idxItem().columns.join(", ")}
-                      onChange={(v) =>
-                        updateIndex(i(), {
-                          columns: v
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
-                      placeholder="col1, col2"
-                      monospace
-                      class="flex-1"
-                    />
-                    <Checkbox
-                      checked={idxItem().unique}
-                      onChange={(v) => updateIndex(i(), { unique: v })}
-                      label={t("designer.idx_unique")}
-                    />
-                    <TextInput
-                      value={idxItem().method ?? ""}
-                      onChange={(v) => updateIndex(i(), { method: v || null })}
-                      placeholder="BTREE"
-                      monospace
-                      class="w-24"
-                    />
-                    <IconButton
-                      icon="trash"
-                      size="xs"
-                      accessibilityLabel={t("common.delete")}
-                      onPress={() =>
-                        draft.update((d) => ({
-                          ...d,
-                          indexes: d.indexes.filter((_, j) => j !== i()),
-                        }))
-                      }
-                    />
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Scroll>
-        </View>
-      </If>
-
-      {/* FOREIGN KEYS TAB */}
-      <If when={activeSection() === "fks"}>
-        <View class="flex-1">
-          <View class="flex-row justify-end border-b border-border/60 px-3 py-1.5">
-            <Button size="xs" variant="outline" icon="plus" label={t("designer.add_fk")} onPress={addFk} />
-          </View>
-          <Scroll class="flex-1 p-3">
-            <View class="gap-2">
-              <Each of={draft().foreignKeys} key={(_, i) => String(i)}>
-                {(fk, i) => (
-                  <View class="gap-2 rounded-md border border-border bg-surface-subtle/40 p-2.5">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <TextInput
-                        value={fk().name}
-                        onChange={(v) => updateFk(i(), { name: v })}
-                        placeholder={t("designer.fk_name")}
-                        monospace
-                        class="w-40"
-                      />
-                      <TextInput
-                        value={fk().columns.join(", ")}
-                        onChange={(v) =>
-                          updateFk(i(), {
-                            columns: v.split(",").map((s) => s.trim()).filter(Boolean),
-                          })
-                        }
-                        placeholder={t("designer.fk_columns")}
-                        monospace
-                        class="w-36"
-                      />
-                      <Text class="text-xs text-muted-foreground">→</Text>
-                      <TextInput
-                        value={fk().refTable}
-                        onChange={(v) => updateFk(i(), { refTable: v })}
-                        placeholder={t("designer.fk_ref_table")}
-                        monospace
-                        class="w-36"
-                      />
-                      <TextInput
-                        value={fk().refColumns.join(", ")}
-                        onChange={(v) =>
-                          updateFk(i(), {
-                            refColumns: v.split(",").map((s) => s.trim()).filter(Boolean),
-                          })
-                        }
-                        placeholder={t("designer.fk_ref_columns")}
-                        monospace
-                        class="w-32"
-                      />
-                      <IconButton
-                        icon="trash"
-                        size="xs"
-                        accessibilityLabel={t("common.delete")}
-                        onPress={() =>
-                          draft.update((d) => ({
-                            ...d,
-                            foreignKeys: d.foreignKeys.filter((_, j) => j !== i()),
-                          }))
-                        }
-                      />
-                    </View>
-                    <View class="flex-row items-center gap-3">
-                      <Text class="text-[11px] text-muted-foreground">{t("designer.fk_on_update")}</Text>
-                      <Select
-                        value={fk().onUpdate ?? ""}
-                        options={FK_ACTIONS}
-                        onChange={(v) => updateFk(i(), { onUpdate: v || null })}
-                        accessibilityLabel="On update action"
-                      />
-                      <Text class="text-[11px] text-muted-foreground">{t("designer.fk_on_delete")}</Text>
-                      <Select
-                        value={fk().onDelete ?? ""}
-                        options={FK_ACTIONS}
-                        onChange={(v) => updateFk(i(), { onDelete: v || null })}
-                        accessibilityLabel="On delete action"
-                      />
-                    </View>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Scroll>
-        </View>
-      </If>
-
-      {/* CHECK CONSTRAINTS TAB */}
-      <If when={activeSection() === "checks"}>
-        <View class="flex-1">
-          <View class="flex-row justify-end border-b border-border/60 px-3 py-1.5">
-            <Button size="xs" variant="outline" icon="plus" label={t("designer.add_check")} onPress={addCheck} />
-          </View>
-          <Scroll class="flex-1 p-3">
-            <View class="gap-2">
-              <Each of={draft().checks} key={(_, i) => String(i)}>
-                {(chk, i) => (
-                  <View class="flex-row items-center gap-2 rounded-md border border-border bg-surface-subtle/40 p-2">
-                    <TextInput
-                      value={chk().name}
-                      onChange={(v) => updateCheck(i(), { name: v })}
-                      placeholder={t("designer.check_name")}
-                      monospace
-                      class="w-44"
-                    />
-                    <TextInput
-                      value={chk().expression}
-                      onChange={(v) => updateCheck(i(), { expression: v })}
-                      placeholder="price >= 0"
-                      monospace
-                      class="flex-1"
-                    />
-                    <IconButton
-                      icon="trash"
-                      size="xs"
-                      accessibilityLabel={t("common.delete")}
-                      onPress={() =>
-                        draft.update((d) => ({
-                          ...d,
-                          checks: d.checks.filter((_, j) => j !== i()),
-                        }))
-                      }
-                    />
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Scroll>
-        </View>
-      </If>
-
-      {/* TRIGGERS TAB */}
-      <If when={activeSection() === "triggers"}>
-        <View class="flex-1">
-          <View class="flex-row justify-end border-b border-border/60 px-3 py-1.5">
-            <Button size="xs" variant="outline" icon="plus" label={t("designer.add_trigger")} onPress={addTrigger} />
-          </View>
-          <Scroll class="flex-1 p-3">
-            <View class="gap-3">
-              <Each of={draft().triggers} key={(_, i) => String(i)}>
-                {(tr, i) => (
-                  <View class="gap-2 rounded-md border border-border bg-surface-subtle/40 p-2.5">
-                    <View class="flex-row items-center gap-2">
-                      <TextInput
-                        value={tr().name}
-                        onChange={(v) => updateTrigger(i(), { name: v })}
-                        placeholder={t("designer.trigger_name")}
-                        monospace
-                        class="flex-1"
-                      />
-                      <Select
-                        value={tr().timing}
-                        options={TRIGGER_TIMINGS}
-                        onChange={(v) => updateTrigger(i(), { timing: v ?? "AFTER" })}
-                        accessibilityLabel="Trigger timing"
-                      />
-                      <Select
-                        value={tr().event}
-                        options={TRIGGER_EVENTS}
-                        onChange={(v) => updateTrigger(i(), { event: v ?? "INSERT" })}
-                        accessibilityLabel="Trigger event"
-                      />
-                      <IconButton
-                        icon="trash"
-                        size="xs"
-                        accessibilityLabel={t("common.delete")}
-                        onPress={() =>
-                          draft.update((d) => ({
-                            ...d,
-                            triggers: d.triggers.filter((_, j) => j !== i()),
-                          }))
-                        }
-                      />
-                    </View>
-                    <View class="h-28 overflow-hidden rounded border border-border">
-                      <CodeEditor
-                        value={tr().body}
-                        language="sql"
-                        onChange={({ value }) => updateTrigger(i(), { body: value })}
-                      />
-                    </View>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Scroll>
-        </View>
-      </If>
-
-      {/* OPTIONS TAB */}
-      <If when={activeSection() === "options"}>
-        <Scroll class="flex-1 p-4">
-          <View class="max-w-lg gap-3">
-            <If when={dialect() === "mysql" || dialect() === "mariadb"}>
-              <View class="gap-1">
-                <Text class="text-xs font-medium text-foreground">{t("designer.table_engine_label")}</Text>
-                <TextInput
-                  value={draft().engine ?? ""}
-                  onChange={(v) => draft.update((d) => ({ ...d, engine: v || null }))}
-                  placeholder="InnoDB"
-                />
-              </View>
-              <View class="gap-1">
-                <Text class="text-xs font-medium text-foreground">{t("designer.table_charset_label")}</Text>
-                <TextInput
-                  value={draft().charset ?? ""}
-                  onChange={(v) => draft.update((d) => ({ ...d, charset: v || null }))}
-                  placeholder="utf8mb4"
-                />
-              </View>
-            </If>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">{t("designer.table_comment_label")}</Text>
-              <TextInput
-                value={draft().comment ?? ""}
-                onChange={(v) => draft.update((d) => ({ ...d, comment: v || null }))}
-                placeholder={t("common.comment")}
-              />
-            </View>
-          </View>
-        </Scroll>
-      </If>
-
-      {/* LIVE SQL PREVIEW TAB */}
-      <If when={activeSection() === "sql"}>
-        <View class="flex-1 p-3">
-          <If when={!hasChanges()}>
-            <View class="flex-1 items-center justify-center">
-              <Text class="text-xs text-muted-foreground">{t("designer.no_ddl_changes")}</Text>
-            </View>
-          </If>
-          <If when={hasChanges()}>
-            <View class="flex-1 gap-2">
-              <If when={diffPlan().warnings.length > 0}>
-                <View class="gap-1 rounded-md border border-warning/40 bg-warning/10 p-2">
-                  <Each of={diffPlan().warnings} key={(w) => w}>
-                    {(w) => <Text class="text-xs text-warning">• {w()}</Text>}
-                  </Each>
-                </View>
-              </If>
-              <Separator />
-              <View class="flex-1 overflow-hidden rounded-md border border-border">
-                <CodeEditor
-                  value={diffPlan().statements.join(";\n\n") + ";"}
-                  language="sql"
-                  readOnly
-                />
-              </View>
-            </View>
-          </If>
-        </View>
-      </If>
+      <DesignerSubTabs
+        activeSection={activeSection()}
+        dialect={dialect()}
+        draft={draft()}
+        diffPlan={diffPlan()}
+        hasChanges={hasChanges()}
+        onAddIndex={addIndex}
+        onUpdateIndex={updateIndex}
+        onRemoveIndex={(i) =>
+          draft.update((d) => ({ ...d, indexes: d.indexes.filter((_, j) => j !== i) }))
+        }
+        onAddFk={addFk}
+        onUpdateFk={updateFk}
+        onRemoveFk={(i) =>
+          draft.update((d) => ({ ...d, foreignKeys: d.foreignKeys.filter((_, j) => j !== i) }))
+        }
+        onAddCheck={addCheck}
+        onUpdateCheck={updateCheck}
+        onRemoveCheck={(i) =>
+          draft.update((d) => ({ ...d, checks: d.checks.filter((_, j) => j !== i) }))
+        }
+        onAddTrigger={addTrigger}
+        onUpdateTrigger={updateTrigger}
+        onRemoveTrigger={(i) =>
+          draft.update((d) => ({ ...d, triggers: d.triggers.filter((_, j) => j !== i) }))
+        }
+        onPatchDraft={(patch) => draft.update((d) => ({ ...d, ...patch }))}
+      />
     </View>
   );
 }

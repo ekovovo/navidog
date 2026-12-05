@@ -80,22 +80,14 @@ export function createDefaultDockLayout(): DockAreaLayout {
       axis: "horizontal",
       children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
     },
-    left: {
-      layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 252,
-      open: true,
-      collapsible: true,
-    },
-    right: {
-      layout: { type: "tabs", id: 20, panels: [INSPECTOR_PANEL_ID], activeIndex: 0 },
-      size: 280,
-      open: true,
-      collapsible: true,
-    },
   };
 }
 
 export const dockLayout = signal<DockAreaLayout>(createDefaultDockLayout());
+export const sidebarOpen = signal(true);
+export const sidebarSize = signal(244);
+export const inspectorOpen = signal(true);
+export const inspectorSize = signal(272);
 export const tabsById = signal<Record<string, WorkspaceTab>>({});
 export const activeTabId = signal<string | null>(OBJECTS_HOME_TAB_ID);
 export const activeObjectCategory = signal<ObjectCategoryKind>("table");
@@ -117,12 +109,16 @@ interface PersistedWorkspace {
   tabs: Record<string, WorkspaceTab>;
   activeTabId: string | null;
   activeObjectCategory: ObjectCategoryKind;
+  sidebarOpen?: boolean;
+  sidebarSize?: number;
+  inspectorOpen?: boolean;
+  inspectorSize?: number;
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let workspaceHydrated = false;
 
-/** Debounced persistence of open tabs, query drafts, active tab, and dock layout. */
+/** Debounced persistence of open tabs, query drafts, active tab, sidebar sizes, and center dock layout. */
 export function scheduleWorkspacePersist(): void {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
@@ -132,6 +128,10 @@ export function scheduleWorkspacePersist(): void {
       tabs: tabsById(),
       activeTabId: activeTabId(),
       activeObjectCategory: activeObjectCategory(),
+      sidebarOpen: sidebarOpen(),
+      sidebarSize: sidebarSize(),
+      inspectorOpen: inspectorOpen(),
+      inspectorSize: inspectorSize(),
     };
     void Storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
   }, 200);
@@ -190,16 +190,24 @@ export async function hydrateWorkspace(): Promise<void> {
       const cleanCenter = ensureObjectsTabInCenter(
         sanitizeCenterNode(parsed.layout.center, validIds),
       );
-      const defaults = createDefaultDockLayout();
-      dockLayout.set({
-        center: cleanCenter,
-        left: parsed.layout.left
-          ? { ...defaults.left!, ...parsed.layout.left, layout: defaults.left!.layout }
-          : defaults.left,
-        right: parsed.layout.right
-          ? { ...defaults.right!, ...parsed.layout.right, layout: defaults.right!.layout }
-          : defaults.right,
-      });
+      dockLayout.set({ center: cleanCenter });
+      // Migrate legacy left/right dock sizes if present in older storage snapshots
+      if (parsed.sidebarOpen === undefined && parsed.layout.left) {
+        sidebarOpen.set(parsed.layout.left.open !== false);
+        if (typeof parsed.layout.left.size === "number") sidebarSize.set(parsed.layout.left.size);
+      }
+      if (parsed.inspectorOpen === undefined && parsed.layout.right) {
+        inspectorOpen.set(parsed.layout.right.open !== false);
+        if (typeof parsed.layout.right.size === "number") inspectorSize.set(parsed.layout.right.size);
+      }
+    }
+    if (typeof parsed.sidebarOpen === "boolean") sidebarOpen.set(parsed.sidebarOpen);
+    if (typeof parsed.sidebarSize === "number" && parsed.sidebarSize >= 180) {
+      sidebarSize.set(parsed.sidebarSize);
+    }
+    if (typeof parsed.inspectorOpen === "boolean") inspectorOpen.set(parsed.inspectorOpen);
+    if (typeof parsed.inspectorSize === "number" && parsed.inspectorSize >= 200) {
+      inspectorSize.set(parsed.inspectorSize);
     }
     if (parsed.activeObjectCategory) {
       activeObjectCategory.set(parsed.activeObjectCategory);
@@ -400,42 +408,36 @@ export function cycleWorkspaceTab(delta: 1 | -1): void {
 }
 
 export function isSidebarOpen(): boolean {
-  return dockLayout().left?.open !== false;
+  return sidebarOpen();
 }
 
 export function isInspectorOpen(): boolean {
-  return dockLayout().right?.open !== false;
+  return inspectorOpen();
+}
+
+export function setSidebarSize(size: number): void {
+  const clamped = Math.max(190, Math.min(440, Math.round(size)));
+  if (sidebarSize() === clamped) return;
+  sidebarSize.set(clamped);
+  scheduleWorkspacePersist();
+}
+
+export function setInspectorSize(size: number): void {
+  const clamped = Math.max(210, Math.min(460, Math.round(size)));
+  if (inspectorSize() === clamped) return;
+  inspectorSize.set(clamped);
+  scheduleWorkspacePersist();
 }
 
 export function toggleSidebar(): void {
   animatePanelLayout();
-  dockLayout.update((layout) => ({
-    ...layout,
-    left: {
-      ...(layout.left ?? {
-        layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-        size: 252,
-        collapsible: true,
-      }),
-      open: layout.left?.open === false,
-    },
-  }));
+  sidebarOpen.update((v) => !v);
   scheduleWorkspacePersist();
 }
 
 export function toggleInspector(): void {
   animatePanelLayout();
-  dockLayout.update((layout) => ({
-    ...layout,
-    right: {
-      ...(layout.right ?? {
-        layout: { type: "tabs", id: 20, panels: [INSPECTOR_PANEL_ID], activeIndex: 0 },
-        size: 280,
-        collapsible: true,
-      }),
-      open: layout.right?.open === false,
-    },
-  }));
+  inspectorOpen.update((v) => !v);
   scheduleWorkspacePersist();
 }
 

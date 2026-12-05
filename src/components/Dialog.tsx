@@ -41,7 +41,8 @@ export function ModalDialog(props: ModalDialogProps) {
     >
       <View
         testID={props.testID}
-        class={`${DIALOG_WIDTHS[size()]} max-h-[85%] overflow-hidden border border-border/80 bg-card shadow-2xl`}
+        macos={{ backdrop: { material: "popover", blending: "behindWindow", state: "active" } }}
+        class={`${DIALOG_WIDTHS[size()]} max-h-[85%] overflow-hidden border border-border bg-popover shadow-2xl`}
         style={{
           borderRadius: 14,
           borderCurve: "continuous",

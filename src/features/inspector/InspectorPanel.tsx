@@ -49,7 +49,7 @@ export function InspectorPanel() {
   };
 
   return (
-    <View class="flex-1 bg-sidebar">
+    <View class="flex-1 bg-transparent">
       <If when={!target()}>
         <View class="flex-1 items-center justify-center gap-2 px-5">
           <Icon name="info" size={20} tone="muted-foreground" />

@@ -1,23 +1,17 @@
-import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, signal, Text, View } from "nsh";
 import type { EditorCompletionItem, EditorCompletionKind, EditorRef } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
   CodeEditor,
-  DataGrid,
   Icon,
-  IconButton,
   LoadingIndicator,
-  LoadingOverlay,
-  ModalDialog,
   ResizablePanel,
   ResizablePanelGroup,
   Select,
   Separator,
   Switch,
-  Tabs,
-  TextInput,
   type TabOption,
 } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
@@ -27,7 +21,6 @@ import {
   type Dialect,
   type QueryResultSet,
   type SqlHistoryEntry,
-  type SqlSnippet,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import {
@@ -49,12 +42,9 @@ import {
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
+import { QueryBottomPane, type QueryMessage } from "./QueryBottomPane";
 
-interface MessageLine {
-  id: number;
-  kind: "info" | "success" | "error";
-  text: string;
-}
+type MessageLine = QueryMessage;
 
 function mapCompletionKind(kind: CompletionItem["kind"]): EditorCompletionKind {
   switch (kind) {
@@ -607,247 +597,39 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         </ResizablePanel>
 
         <ResizablePanel minSize={140} class="flex-1 bg-background">
-          {/* Bottom result/messages/explain/history/snippets tab bar */}
-          <View class="flex-row items-center justify-between border-b border-border bg-surface-subtle px-2.5">
-            <Tabs
-              variant="underline"
-              value={bottomTab()}
-              items={bottomTabs()}
-              onChange={(id) => {
-                bottomTab.set(id);
-                if (id === "history") refreshHistory();
-              }}
-            />
-            <If when={bottomTab() === "history" && history().length > 0}>
-              <Button
-                size="xs"
-                variant="ghost"
-                label={t("common.clear")}
-                onPress={() => {
-                  nativeApi.clearHistory();
-                  history.set([]);
-                }}
-              />
-            </If>
-          </View>
-
-          {/* Running overlay */}
-          <If when={running()}>
-            <LoadingOverlay label={t("app.running")} />
-          </If>
-
-          {/* Result Set Grid */}
-          <If when={!running() && activeResultIndex() !== null}>
-            {() => {
-              const res = () => results()[activeResultIndex()!];
-              return (
-                <DataGrid
-                  columns={res()?.columns ?? []}
-                  rows={res()?.rows ?? []}
-                  dialect={currentDialect()}
-                  tableName="query_result"
-                />
-              );
+          <QueryBottomPane
+            bottomTab={bottomTab()}
+            bottomTabs={bottomTabs()}
+            onSelectBottomTab={(id) => {
+              bottomTab.set(id);
+              if (id === "history") refreshHistory();
             }}
-          </If>
-
-          {/* Messages tab */}
-          <If when={!running() && bottomTab() === "messages"}>
-            <Scroll class="flex-1 p-3">
-              <If when={messages().length === 0}>
-                <Text class="text-xs text-muted-foreground">{t("app.ready")}</Text>
-              </If>
-              <View class="gap-1.5">
-                <Each of={messages()} key={(m) => String(m.id)}>
-                  {(m) => (
-                    <View class="flex-row items-start gap-2 rounded border border-border/60 bg-surface-subtle/60 px-2.5 py-1.5">
-                      <Icon
-                        name={
-                          m().kind === "error"
-                            ? "alert-triangle"
-                            : m().kind === "success"
-                              ? "check-circle"
-                              : "info"
-                        }
-                        size={13}
-                        tone={
-                          m().kind === "error"
-                            ? "destructive"
-                            : m().kind === "success"
-                              ? "success"
-                              : "muted-foreground"
-                        }
-                      />
-                      <Text
-                        class={`flex-1 font-mono text-xs ${
-                          m().kind === "error" ? "text-destructive" : "text-foreground"
-                        }`}
-                      >
-                        {m().text}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-          </If>
-
-          {/* EXPLAIN tab */}
-          <If when={!running() && bottomTab() === "explain"}>
-            <If when={explainResult()}>
-              {(exp) => (
-                <DataGrid
-                  columns={exp().columns}
-                  rows={exp().rows}
-                  dialect={currentDialect()}
-                  tableName="explain_plan"
-                />
-              )}
-            </If>
-            <If when={!explainResult()}>
-              <View class="flex-1 items-center justify-center p-6">
-                <Text class="text-xs text-muted-foreground">
-                  Run {t("query.explain")} to inspect the query execution plan.
-                </Text>
-              </View>
-            </If>
-          </If>
-
-          {/* SQL History tab */}
-          <If when={bottomTab() === "history"}>
-            <Scroll class="flex-1 p-2">
-              <If when={history().length === 0}>
-                <View class="items-center justify-center p-6">
-                  <Text class="text-xs text-muted-foreground">{t("query.no_history")}</Text>
-                </View>
-              </If>
-              <View class="gap-1.5">
-                <Each of={history()} key={(h) => h.id}>
-                  {(entry) => (
-                    <View class="rounded-md border border-border bg-surface-subtle/50 p-2.5">
-                      <View class="mb-1 flex-row items-center justify-between">
-                        <View class="flex-row items-center gap-2">
-                          <Badge label={entry().dialect.toUpperCase()} tone="neutral" />
-                          <Text class="text-[11px] font-medium text-foreground">
-                            {entry().connectionName}
-                          </Text>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
-                            {entry().elapsedMs} ms
-                          </Text>
-                          <If when={entry().error}>
-                            <Badge label="ERR" tone="danger" />
-                          </If>
-                        </View>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          label={t("query.insert_snippet")}
-                          onPress={() => insertIntoEditor(entry().sql)}
-                        />
-                      </View>
-                      <Text class="font-mono text-xs text-foreground">{entry().sql}</Text>
-                      <If when={entry().error}>
-                        {(err) => (
-                          <Text class="mt-1 font-mono text-[11px] text-destructive">{err()}</Text>
-                        )}
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-          </If>
-
-          {/* Snippets tab */}
-          <If when={bottomTab() === "snippets"}>
-            <Scroll class="flex-1 p-2">
-              <View class="mb-2 flex-row justify-end">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  icon="plus"
-                  label={t("query.new_snippet")}
-                  onPress={() => snippetDialogOpen.set(true)}
-                />
-              </View>
-              <If when={snippets().length === 0}>
-                <View class="items-center justify-center p-6">
-                  <Text class="text-xs text-muted-foreground">{t("common.no_results")}</Text>
-                </View>
-              </If>
-              <View class="gap-1.5">
-                <Each of={snippets()} key={(s: SqlSnippet) => s.id}>
-                  {(sn) => (
-                    <View class="rounded-md border border-border bg-surface-subtle/50 p-2.5">
-                      <View class="mb-1 flex-row items-center justify-between">
-                        <View class="flex-row items-center gap-1.5">
-                          <Text class="text-xs font-semibold text-foreground">{sn().title}</Text>
-                          <If when={sn().dialect}>
-                            {(d) => <Badge label={d().toUpperCase()} tone="primary" />}
-                          </If>
-                        </View>
-                        <View class="flex-row items-center gap-1">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            label={t("query.insert_snippet")}
-                            onPress={() => insertIntoEditor(sn().body)}
-                          />
-                          <IconButton
-                            icon="trash"
-                            size="xs"
-                            accessibilityLabel={t("common.delete")}
-                            onPress={() => removeSnippet(sn().id)}
-                          />
-                        </View>
-                      </View>
-                      <Text class="font-mono text-xs text-muted-foreground">{sn().body}</Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-          </If>
+            running={running()}
+            activeResultIndex={activeResultIndex()}
+            results={results()}
+            dialect={currentDialect()}
+            messages={messages()}
+            explainResult={explainResult()}
+            history={history()}
+            onClearHistory={() => {
+              nativeApi.clearHistory();
+              history.set([]);
+            }}
+            snippets={snippets()}
+            onInsertSql={insertIntoEditor}
+            onRemoveSnippet={removeSnippet}
+            onOpenNewSnippet={() => snippetDialogOpen.set(true)}
+            snippetDialogOpen={snippetDialogOpen()}
+            onCloseSnippetDialog={() => snippetDialogOpen.set(false)}
+            snippetTitle={snippetTitle()}
+            onSnippetTitleChange={(v) => snippetTitle.set(v)}
+            snippetTags={snippetTags()}
+            onSnippetTagsChange={(v) => snippetTags.set(v)}
+            canSaveSnippet={Boolean(snippetTitle().trim() && sql().trim())}
+            onSaveSnippet={saveCurrentSnippet}
+          />
         </ResizablePanel>
       </ResizablePanelGroup>
-
-      {/* Save Snippet Modal */}
-      <ModalDialog
-        open={snippetDialogOpen()}
-        onClose={() => snippetDialogOpen.set(false)}
-        title={t("query.new_snippet")}
-        size="sm"
-        footer={
-          <View class="flex-row justify-end gap-2">
-            <Button variant="ghost" label={t("common.cancel")} onPress={() => snippetDialogOpen.set(false)} />
-            <Button
-              variant="primary"
-              label={t("common.save")}
-              disabled={!snippetTitle().trim() || !sql().trim()}
-              onPress={saveCurrentSnippet}
-            />
-          </View>
-        }
-      >
-        <View class="gap-3">
-          <View class="gap-1">
-            <Text class="text-xs font-medium text-foreground">{t("common.name")}</Text>
-            <TextInput
-              value={snippetTitle()}
-              onChange={(v) => snippetTitle.set(v)}
-              placeholder="e.g. Active Users Count"
-            />
-          </View>
-          <View class="gap-1">
-            <Text class="text-xs font-medium text-foreground">Tags (comma separated)</Text>
-            <TextInput
-              value={snippetTags()}
-              onChange={(v) => snippetTags.set(v)}
-              placeholder="analytics, users"
-            />
-          </View>
-        </View>
-      </ModalDialog>
     </View>
   );
 }

@@ -1,0 +1,102 @@
+import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import type { DataTableSelection } from "navidog-data-table";
+import type { ResultColumn } from "../../lib/native";
+import { Button } from "../Button";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from "../Menu";
+import type { CopyFormat } from "./gridUtils";
+
+export interface GridToolbarProps {
+  rowCount: number;
+  columnCount: number;
+  columns: ResultColumn[];
+  selection: DataTableSelection | null;
+  editingCell: { row: number; col: number } | null;
+  editable: boolean;
+  canInspect: boolean;
+  canPaste: boolean;
+  onSetNull: (row: number, col: number) => void;
+  onSetEmpty: (row: number, col: number) => void;
+  onCancelEdit: () => void;
+  onInspect: (row: number, col: number) => void;
+  onPaste: () => void;
+  onCopy: (format: CopyFormat) => void;
+}
+
+/** Compact strip above the DataTable showing active edit helpers or matrix dimensions + copy/paste actions. */
+export function GridToolbar(props: GridToolbarProps) {
+  return (
+    <View class="h-7 flex-row items-center justify-between border-b border-hairline bg-surface-subtle/60 px-2.5">
+      <View class="flex-row items-center gap-2">
+        <If when={!props.editingCell}>
+          <Text
+            class="font-mono text-[11px] text-muted-foreground"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {props.rowCount} × {props.columnCount}
+          </Text>
+        </If>
+        <If when={props.editingCell}>
+          {(ed) => (
+            <View class="flex-row items-center gap-1.5">
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                Row {ed().row + 1} · {props.columns[ed().col]?.name ?? ""}
+              </Text>
+              <Button
+                size="xs"
+                variant="outline"
+                label={t("grid.set_null")}
+                onPress={() => props.onSetNull(ed().row, ed().col)}
+              />
+              <Button
+                size="xs"
+                variant="ghost"
+                label='""'
+                onPress={() => props.onSetEmpty(ed().row, ed().col)}
+              />
+              <Button
+                size="xs"
+                variant="ghost"
+                label={t("common.cancel")}
+                onPress={props.onCancelEdit}
+              />
+            </View>
+          )}
+        </If>
+      </View>
+
+      <View class="flex-row items-center gap-1">
+        <If when={props.canInspect && props.selection?.row != null && props.selection?.column != null}>
+          <Button
+            size="xs"
+            variant="ghost"
+            icon="eye"
+            label={t("grid.value_drawer_title")}
+            onPress={() => {
+              if (props.selection?.row != null && props.selection.column != null) {
+                props.onInspect(props.selection.row, props.selection.column);
+              }
+            }}
+          />
+        </If>
+        <If when={props.editable && props.canPaste}>
+          <Button
+            size="xs"
+            variant="ghost"
+            label={t("common.paste")}
+            onPress={props.onPaste}
+          />
+        </If>
+        <DropdownMenu
+          trigger={<Button size="xs" variant="ghost" icon="copy" label={t("common.copy")} />}
+        >
+          <DropdownMenuItem label={t("grid.copy_tsv")} onSelect={() => props.onCopy("tsv")} />
+          <DropdownMenuItem label={t("grid.copy_csv")} onSelect={() => props.onCopy("csv")} />
+          <DropdownMenuItem label={t("grid.copy_json")} onSelect={() => props.onCopy("json")} />
+          <DropdownMenuSeparator />
+          <DropdownMenuItem label={t("grid.copy_insert")} onSelect={() => props.onCopy("insert")} />
+        </DropdownMenu>
+      </View>
+    </View>
+  );
+}
