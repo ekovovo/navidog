@@ -118,8 +118,9 @@ jobs:
         with:
           name: release-${{ matrix.label }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
+            dist/Navidog-*.tar.gz
+            dist/Navidog-*.zip
+            dist/Navidog-setup.exe
 
   publish:
     name: sign manifest & publish release
@@ -157,7 +158,20 @@ jobs:
       - name: Generate release notes and signed update manifest
         env:
           NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: |
+          # Stamp the tag version into nsh.json so `nsh update-manifest` matches
+          # `<name>-<version>-<os>-<arch>` archive names even if nsh.json lags the tag.
+          python3 -c '
+          import json, os
+          ver = os.environ["RELEASE_VERSION"].lstrip("v")
+          with open("nsh.json", "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+          cfg["version"] = ver
+          with open("nsh.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f, indent=2)
+              f.write("\n")
+          '
           git log -n 30 --pretty=format:"- %s (%h)" > CHANGES.md
           ARGS=(
             --notes CHANGES.md
@@ -174,7 +188,12 @@ jobs:
           done
           mkdir -p manifest
           shopt -s nullglob
-          ARCHIVES=(artifacts/*.tar.gz artifacts/*.zip)
+          ARCHIVES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip)
+          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
+            echo "No versioned update archives found in artifacts/." >&2
+            ls -la artifacts || true
+            exit 1
+          fi
           nsh update-manifest "${ARCHIVES[@]}" "${ARGS[@]}"
           rm -f update.secret
 
@@ -183,7 +202,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          FILES=(artifacts/*.tar.gz artifacts/*.zip manifest/*)
+          FILES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip artifacts/Navidog-setup.exe manifest/*)
           gh release create "${GITHUB_REF_NAME}" "${FILES[@]}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file CHANGES.md

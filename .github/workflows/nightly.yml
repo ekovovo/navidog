@@ -108,8 +108,9 @@ jobs:
         with:
           name: nightly-${{ matrix.label }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
+            dist/Navidog-*.tar.gz
+            dist/Navidog-*.zip
+            dist/Navidog-setup.exe
 
   publish-nightly:
     name: publish rolling nightly release
@@ -133,12 +134,26 @@ jobs:
       - name: Sign nightly update manifest
         env:
           NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+          NIGHTLY_BUILD: ${{ needs.prepare.outputs.build_num }}
         run: |
+          # Stamp the nightly version into nsh.json so `nsh update-manifest`
+          # strips `<name>-<version>-` accurately into `<os>-<arch>` platform keys.
+          python3 -c '
+          import json, os
+          with open("nsh.json", "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+          cfg["version"] = os.environ["NIGHTLY_VERSION"]
+          cfg["build"] = int(os.environ["NIGHTLY_BUILD"])
+          with open("nsh.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f, indent=2)
+              f.write("\n")
+          '
           echo "Nightly build ${{ needs.prepare.outputs.version }} (commit ${{ needs.prepare.outputs.short_sha }})." > NIGHTLY.md
           mkdir -p manifest
           ARGS=(
             --notes NIGHTLY.md
-            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly-nsh"
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly"
             -o manifest
           )
           if [ -n "${NSH_UPDATE_PRIVATE_KEY:-}" ]; then
@@ -147,7 +162,12 @@ jobs:
             ARGS+=(--key update.secret)
           fi
           shopt -s nullglob
-          ARCHIVES=(artifacts/*.tar.gz artifacts/*.zip)
+          ARCHIVES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip)
+          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
+            echo "No versioned update archives found in artifacts/." >&2
+            ls -la artifacts || true
+            exit 1
+          fi
           nsh update-manifest "${ARCHIVES[@]}" "${ARGS[@]}"
           rm -f update.secret
 
@@ -155,10 +175,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete nightly-nsh --yes --cleanup-tag || true
+          gh release delete nightly --yes --cleanup-tag || true
           shopt -s nullglob
-          FILES=(artifacts/*.tar.gz artifacts/*.zip manifest/*)
-          gh release create nightly-nsh "${FILES[@]}" \
+          FILES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip artifacts/Navidog-setup.exe manifest/*)
+          gh release create nightly "${FILES[@]}" \
             --prerelease \
             --target "${GITHUB_SHA}" \
             --title "Nightly (${{ needs.prepare.outputs.short_sha }})" \
