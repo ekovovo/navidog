@@ -706,6 +706,17 @@ export function openMaintenanceTab(
   });
 }
 
+export function formatNewQueryTabTitle(
+  connectionName?: string | null,
+  database?: string | null,
+): string {
+  const base = t("menu.new_query");
+  if (database && connectionName) return `${base}@${database} (${connectionName})`;
+  if (database) return `${base}@${database}`;
+  if (connectionName) return `${base} (${connectionName})`;
+  return base;
+}
+
 export function openQueryTabForConnection(
   connectionId?: string | null,
   database?: string | null,
@@ -713,13 +724,13 @@ export function openQueryTabForConnection(
   schema?: string | null,
 ): void {
   const cid = connectionId || activeConnectionId() || connections()[0]?.id || "";
-  const db = database ?? activeDatabase() ?? undefined;
+  const conn = getConnectionById(cid);
+  const db = database ?? activeDatabase() ?? conn?.database ?? undefined;
   const sc = schema ?? activeSchema() ?? undefined;
-  const connName = getConnectionById(cid)?.name;
   openWorkspaceTab({
     id: `query:${Date.now()}`,
     kind: "query",
-    title: connName ? `${connName} — ${t("query.untitled")}` : t("query.untitled"),
+    title: formatNewQueryTabTitle(conn?.name, db),
     connectionId: cid,
     database: db,
     schema: sc,

@@ -33,6 +33,7 @@ import {
   connections,
   connectToConnection,
   databasesByConn,
+  formatNewQueryTabTitle,
   objectsByScope,
   refreshSavedQueries,
   scopeKey,
@@ -464,7 +465,15 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             onChange={(v) => {
               selectedConnId.set(v ?? "");
               const found = connections().find((c) => c.id === v);
-              selectedDatabase.set(found?.database ?? "");
+              const nextDb = found?.database ?? "";
+              selectedDatabase.set(nextDb);
+              if (!savedName()) {
+                updateWorkspaceTab(props.tab.id, {
+                  title: formatNewQueryTabTitle(found?.name, nextDb || null),
+                  connectionId: v ?? "",
+                  database: nextDb || undefined,
+                });
+              }
             }}
             accessibilityLabel="Query connection"
           />
@@ -474,7 +483,16 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               options={availableDatabases()}
               placeholder={t("connection.database")}
               class="max-w-[125px]"
-              onChange={(v) => selectedDatabase.set(v ?? "")}
+              onChange={(v) => {
+                const nextDb = v ?? "";
+                selectedDatabase.set(nextDb);
+                if (!savedName()) {
+                  updateWorkspaceTab(props.tab.id, {
+                    title: formatNewQueryTabTitle(currentConn()?.name, nextDb || null),
+                    database: nextDb || undefined,
+                  });
+                }
+              }}
               accessibilityLabel="Query database"
             />
           </If>
