@@ -59,6 +59,20 @@ export const connectedStatus = signal<Record<string, ConnectionStatusResult>>({}
 export const connectingIds = signal<Record<string, boolean>>({});
 /** Tracks in-flight database / schema / object list fetches for loading indicators. */
 export const loadingScopes = signal<Record<string, boolean>>({});
+/** Non-reactive cache of already-loaded object & schema scopes to avoid re-fetching on tree re-expand. */
+const loadedObjectScopes = new Set<string>();
+const loadedSchemaScopes = new Set<string>();
+
+function clearLoadedScopesForConnection(connectionId: string): void {
+  const objPrefix = `objs:${connectionId}:`;
+  for (const key of loadedObjectScopes) {
+    if (key.startsWith(objPrefix)) loadedObjectScopes.delete(key);
+  }
+  const scPrefix = `${connectionId}::`;
+  for (const key of loadedSchemaScopes) {
+    if (key.startsWith(scPrefix)) loadedSchemaScopes.delete(key);
+  }
+}
 export const databasesByConn = signal<Record<string, DatabaseInfo[]>>({});
 export const schemasByConnDb = signal<Record<string, SchemaInfo[]>>({});
 export const objectsByScope = signal<Record<string, ObjectSummary[]>>({});
@@ -317,6 +331,7 @@ export function disconnectConnection(id: string): void {
   } catch {
     // ignore
   }
+  clearLoadedScopesForConnection(id);
   connectedStatus.update((m) => {
     const copy = { ...m };
     delete copy[id];
@@ -331,6 +346,7 @@ export function disconnectConnection(id: string): void {
 export async function refreshDatabases(connectionId: string): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
+  clearLoadedScopesForConnection(connectionId);
   const loadKey = `dbs:${connectionId}`;
   loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
   try {
@@ -343,10 +359,12 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
       activeDatabase.set(defaultDb);
       if (cfg.dialect === "postgres") {
         const schemas = await nativeApi.listSchemas(connectionId, defaultDb);
+        const scKey = `${connectionId}::${defaultDb}`;
         schemasByConnDb.update((m) => ({
           ...m,
-          [`${connectionId}::${defaultDb}`]: schemas,
+          [scKey]: schemas,
         }));
+        loadedSchemaScopes.add(scKey);
         const defaultSchema = schemas.find((s) => s.name === "public")?.name ?? schemas[0]?.name ?? "public";
         activeSchema.set(defaultSchema);
         await refreshAllObjects(connectionId, defaultDb, defaultSchema);
@@ -364,6 +382,39 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
       return next;
     });
   }
+}
+
+/** Lazily loads PostgreSQL schemas for a database on first expand without redundant reloads. */
+export async function ensureSchemasLoaded(connectionId: string, database: string): Promise<void> {
+  const scKey = `${connectionId}::${database}`;
+  if (loadedSchemaScopes.has(scKey)) return;
+  const loadKey = `schemas:${scKey}`;
+  if (loadingScopes()[loadKey]) return;
+  loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
+  try {
+    const schemas = await nativeApi.listSchemas(connectionId, database);
+    schemasByConnDb.update((m) => ({ ...m, [scKey]: schemas }));
+    loadedSchemaScopes.add(scKey);
+  } catch {
+    // Keep previous schema list on transient error.
+  } finally {
+    loadingScopes.update((m) => {
+      const next = { ...m };
+      delete next[loadKey];
+      return next;
+    });
+  }
+}
+
+/** Lazily loads objects for a database/schema on first expand; subsequent re-expands use cache. */
+export async function ensureObjectsLoaded(
+  connectionId: string,
+  database: string | null,
+  schema: string | null,
+): Promise<void> {
+  const loadKey = `objs:${connectionId}:${database ?? ""}:${schema ?? ""}`;
+  if (loadedObjectScopes.has(loadKey) || loadingScopes()[loadKey]) return;
+  await refreshAllObjects(connectionId, database, schema);
 }
 
 export async function refreshAllObjects(
@@ -397,6 +448,7 @@ export async function refreshAllObjects(
       }),
     );
     refreshSavedQueries(connectionId, database, schema);
+    loadedObjectScopes.add(loadKey);
     syncQuickOpenEntries();
   } finally {
     loadingScopes.update((m) => {

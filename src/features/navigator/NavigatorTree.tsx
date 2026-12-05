@@ -22,6 +22,8 @@ import {
   connections,
   connectToConnection,
   databasesByConn,
+  ensureObjectsLoaded,
+  ensureSchemasLoaded,
   getConnectionById,
   inspectObject,
   loadingScopes,
@@ -31,7 +33,6 @@ import {
   openObjectListTab,
   openSavedQueryTab,
   openTableTab,
-  refreshAllObjects,
   refreshDatabases,
   renameSavedQueryFile,
   saveConnectionGroup,
@@ -151,12 +152,17 @@ export function NavigatorTree() {
     } else if (meta.type === "database" && meta.connectionId && meta.database) {
       activeConnectionId.set(meta.connectionId);
       activeDatabase.set(meta.database);
-      void refreshAllObjects(meta.connectionId, meta.database, meta.database);
+      const cfg = getConnectionById(meta.connectionId);
+      if (cfg?.dialect === "postgres") {
+        void ensureSchemasLoaded(meta.connectionId, meta.database);
+      } else {
+        void ensureObjectsLoaded(meta.connectionId, meta.database, meta.database);
+      }
     } else if (meta.type === "schema" && meta.connectionId && meta.database && meta.schema) {
       activeConnectionId.set(meta.connectionId);
       activeDatabase.set(meta.database);
       activeSchema.set(meta.schema);
-      void refreshAllObjects(meta.connectionId, meta.database, meta.schema);
+      void ensureObjectsLoaded(meta.connectionId, meta.database, meta.schema);
     }
   };
 
@@ -218,7 +224,10 @@ export function NavigatorTree() {
     }
     if (meta.type === "database" || meta.type === "schema") {
       const sc = meta.schema ?? meta.database ?? "";
-      return Boolean(loadingScopes()[`objs:${meta.connectionId}:${meta.database ?? ""}:${sc}`]);
+      return (
+        Boolean(loadingScopes()[`objs:${meta.connectionId}:${meta.database ?? ""}:${sc}`]) ||
+        Boolean(loadingScopes()[`schemas:${meta.connectionId}::${meta.database ?? ""}`])
+      );
     }
     return false;
   };
