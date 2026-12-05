@@ -3,7 +3,19 @@
   "id": "ci.nn.navidog",
   "version": "0.1.0",
   "build": 1,
+  "appearance": "system",
   "theme": "src/theme/theme.json",
+  "capabilities": {
+    "application": true,
+    "clipboard": true,
+    "windows": {
+      "kinds": [
+        "normal",
+        "dialog"
+      ],
+      "max": 6
+    }
+  },
   "updater": {
     "github": "xhofe/navidog",
     "channels": {
@@ -11,12 +23,19 @@
     },
     "publicKey": "r1LgAHOEFG5Xs4be8LghuusVCehMDLHz2bL4gy7daUQ="
   },
+  "macos": {
+    "infoPlist": {
+      "LSApplicationCategoryType": "public.app-category.developer-tools"
+    }
+  },
   "dependencies": {
     "navidog-native": {
       "path": "ext/navidog-native"
     },
     "navidog-data-table": {
       "path": "ext/navidog-data-table"
-    }
+    },
+    "nsh-icon": "^0.2.4",
+    "nsh-icon-lucide": "^0.2.4"
   }
 }

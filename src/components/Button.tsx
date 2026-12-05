@@ -16,20 +16,20 @@ export interface AppButtonProps extends Omit<BaseButtonProps, "children"> {
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    "bg-primary hover:opacity-90 active:scale-[0.98] focus-visible:border-ring disabled:opacity-45",
+    "bg-primary shadow-xs hover:opacity-90 active:scale-[0.97] focus-visible:border-ring disabled:opacity-45",
   secondary:
-    "bg-secondary hover:bg-accent active:scale-[0.98] focus-visible:border-ring disabled:opacity-45",
+    "bg-card border border-border/80 shadow-xs hover:bg-accent/60 active:scale-[0.97] focus-visible:border-ring disabled:opacity-45",
   outline:
-    "bg-background border border-border hover:bg-accent active:scale-[0.98] focus-visible:border-ring disabled:opacity-45",
+    "bg-card/80 border border-border/80 hover:bg-accent/60 active:scale-[0.97] focus-visible:border-ring disabled:opacity-45",
   ghost:
-    "bg-transparent hover:bg-accent active:scale-[0.98] focus-visible:border-ring disabled:opacity-45",
+    "bg-transparent hover:bg-accent/70 active:scale-[0.97] focus-visible:border-ring disabled:opacity-45",
   danger:
-    "bg-destructive hover:opacity-90 active:scale-[0.98] focus-visible:border-ring disabled:opacity-45",
+    "bg-destructive shadow-xs hover:opacity-90 active:scale-[0.97] focus-visible:border-ring disabled:opacity-45",
 };
 
 const TEXT_CLASSES: Record<ButtonVariant, string> = {
   primary: "text-primary-foreground font-medium",
-  secondary: "text-secondary-foreground font-medium",
+  secondary: "text-foreground font-medium",
   outline: "text-foreground font-medium",
   ghost: "text-foreground",
   danger: "text-primary-foreground font-medium",
@@ -39,29 +39,29 @@ const ICON_TONES: Record<ButtonVariant, IconTone> = {
   primary: "primary-foreground",
   secondary: "foreground",
   outline: "foreground",
-  ghost: "foreground",
+  ghost: "muted-foreground",
   danger: "primary-foreground",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  xs: "h-6 px-2 gap-1 rounded-[5px]",
-  sm: "h-7 px-2.5 gap-1.5 rounded-(--radius)",
-  md: "h-8 px-3 gap-1.5 rounded-(--radius)",
+  xs: "h-6 px-2 gap-1 rounded-[6px]",
+  sm: "h-7 px-2.5 gap-1.5 rounded-[7px]",
+  md: "h-8 px-3.5 gap-1.5 rounded-[8px]",
 };
 
 const TEXT_SIZE_CLASSES: Record<ButtonSize, string> = {
   xs: "text-xs",
-  sm: "text-xs",
-  md: "text-sm",
+  sm: "text-[12.5px]",
+  md: "text-[13px]",
 };
 
 const ICON_SIZES: Record<ButtonSize, number> = {
-  xs: 12,
-  sm: 13,
-  md: 14,
+  xs: 13,
+  sm: 14,
+  md: 15,
 };
 
-/** Styled button wrapping `nsh/base` Button with semantic tokens and consistent states. */
+/** Styled macOS-native button wrapping `nsh/base` Button with continuous squircle corners. */
 export function Button(props: AppButtonProps) {
   const [own, rest] = split(props, [
     "variant",
@@ -71,6 +71,7 @@ export function Button(props: AppButtonProps) {
     "label",
     "children",
     "class",
+    "style",
     "onPress",
   ]);
   const variant = () => own.variant ?? "secondary";
@@ -81,6 +82,7 @@ export function Button(props: AppButtonProps) {
       {...rest}
       onPress={() => own.onPress?.()}
       class={`flex-row items-center justify-center transition-all duration-120 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${own.class ?? ""}`}
+      style={[{ borderCurve: "continuous" }, own.style ?? null]}
     >
       <If when={own.icon}>
         {(name) => <Icon name={name()} size={ICON_SIZES[size()]} tone={ICON_TONES[variant()]} />}
@@ -107,9 +109,9 @@ export interface IconButtonProps extends Omit<BaseButtonProps, "children" | "acc
 }
 
 const ICON_BTN_SIZES: Record<ButtonSize, string> = {
-  xs: "size-6 rounded-[5px]",
-  sm: "size-7 rounded-(--radius)",
-  md: "size-8 rounded-(--radius)",
+  xs: "size-6 rounded-[6px]",
+  sm: "size-7 rounded-[7px]",
+  md: "size-8 rounded-[8px]",
 };
 
 /** Square icon-only button with mandatory accessibilityLabel and optional native Tooltip. */
@@ -123,6 +125,7 @@ export function IconButton(props: IconButtonProps) {
     "active",
     "tone",
     "class",
+    "style",
     "onPress",
   ]);
   const size = () => own.size ?? "sm";
@@ -142,14 +145,15 @@ export function IconButton(props: IconButtonProps) {
       accessibilityLabel={own.accessibilityLabel}
       tooltip={
         own.tooltip ? (
-          <BaseTooltip class="rounded-(--radius) border border-border bg-popover px-2 py-1 shadow-sm">
+          <BaseTooltip class="rounded-[7px] border border-border/80 bg-popover px-2 py-1 shadow-md">
             <Text class="text-xs text-popover-foreground">{own.tooltip}</Text>
           </BaseTooltip>
         ) : undefined
       }
       class={`items-center justify-center transition-all duration-120 ${ICON_BTN_SIZES[size()]} ${VARIANT_CLASSES[variant()]} ${
-        own.active ? "bg-accent" : ""
+        own.active ? "bg-accent/90" : ""
       } ${own.class ?? ""}`}
+      style={[{ borderCurve: "continuous" }, own.style ?? null]}
     >
       <Icon name={own.icon} size={ICON_SIZES[size()] + 1} tone={tone()} />
     </BaseButton>

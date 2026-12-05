@@ -28,11 +28,12 @@ export function TextInput(props: TextInputProps) {
       value={own.value}
       onChange={({ value }) => own.onChange(value)}
       accessibilityState={{ invalid: !!own.invalid }}
-      class={`rounded-(--radius) border bg-background text-foreground placeholder:text-muted-foreground transition-colors duration-120 ${
+      class={`rounded-[7px] border bg-card text-foreground placeholder:text-muted-foreground transition-colors duration-120 ${
         rest.multiline ? "min-h-20 p-2 text-xs" : INPUT_SIZE_CLASSES[size()]
       } ${own.monospace ? "font-mono" : ""} ${
-        own.invalid ? "border-destructive" : "border-input focus-visible:border-ring"
+        own.invalid ? "border-destructive" : "border-border focus-visible:border-primary"
       } ${own.class ?? ""}`}
+      style={{ borderCurve: "continuous" }}
     />
   );
 }
@@ -51,9 +52,10 @@ export interface SearchInputProps {
 export function SearchInput(props: SearchInputProps) {
   return (
     <View
-      class={`h-7 flex-row items-center gap-1.5 rounded-(--radius) border border-input bg-background px-2 focus-within:border-ring ${
+      class={`h-7 flex-row items-center gap-1.5 rounded-[7px] border border-border/80 bg-card px-2 focus-within:border-primary ${
         props.class ?? ""
       }`}
+      style={{ borderCurve: "continuous" }}
     >
       <Icon name="search" size={13} tone="muted-foreground" />
       <BaseInput

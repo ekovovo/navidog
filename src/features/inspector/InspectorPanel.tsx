@@ -26,16 +26,6 @@ export function InspectorPanel() {
 
   return (
     <View class="flex-1 bg-sidebar">
-      {/* Header */}
-      <View class="h-9 flex-row items-center justify-between border-b border-sidebar-border px-3">
-        <Text class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {t("shell.inspector_title")}
-        </Text>
-        <If when={target()}>
-          {(item) => <Badge label={item().kind} tone="neutral" />}
-        </If>
-      </View>
-
       <If when={!target()}>
         <View class="flex-1 items-center justify-center gap-2 px-5">
           <Icon name="info" size={20} tone="muted-foreground" />

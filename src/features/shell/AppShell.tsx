@@ -39,7 +39,11 @@ import {
 } from "../../stores/workspace";
 import { NavidogMark } from "../../theme/Mascot";
 import { CommandPalettes } from "../command-palette/CommandPalettes";
-import { ConnectionDialog, PasswordPromptDialog } from "../connections/ConnectionDialog";
+import {
+  ConnectionDialog,
+  MasterUnlockDialog,
+  PasswordPromptDialog,
+} from "../connections/ConnectionDialog";
 import { InspectorPanel } from "../inspector/InspectorPanel";
 import { ObjectDdlDesigner } from "../designer/ObjectDdlDesigner";
 import { TableDesigner } from "../designer/TableDesigner";
@@ -150,20 +154,21 @@ export function AppShell(props: AppShellSlots) {
   const unbindKeys = bindGlobalShortcuts();
   cleanup(unbindKeys);
 
+  // Reserve exact space for macOS traffic lights (left) and Windows/Linux caption buttons (right)
   return (
     <View class="flex-1 bg-background" testID="app-shell">
-      {/* Unified macOS-style title bar with compact toolbar */}
-      <WindowTitleBar class="h-[38px] flex-row items-center justify-between border-b border-border bg-surface-subtle px-2.5">
+      {/* Unified macOS-native title bar: nsh/base TitleBar auto-reserves traffic lights & window drag */}
+      <WindowTitleBar class="h-[44px] flex-row items-center justify-between border-b border-hairline bg-sidebar pr-3">
         <View class="flex-row items-center gap-1">
-          <If when={platform.os !== "macos"}>
+          {platform.os !== "macos" && (
             <MenuBar
               titleClass="h-6 rounded px-2 text-xs text-foreground hover:bg-accent"
               popupClass="min-w-44 rounded-lg border border-border bg-popover p-1 shadow-lg"
-              itemClass="h-7 flex-row items-center justify-between rounded-[5px] px-2 text-xs text-popover-foreground hover:bg-accent focus:bg-accent"
+              itemClass="h-7 flex-row items-center justify-between rounded-[6px] px-2 text-xs text-popover-foreground hover:bg-accent focus:bg-accent"
               shortcutClass="text-[11px] text-muted-foreground"
               separatorClass="my-1 h-px bg-border"
             />
-          </If>
+          )}
           <IconButton
             icon="sidebar-left"
             size="sm"
@@ -189,21 +194,23 @@ export function AppShell(props: AppShellSlots) {
           />
         </View>
 
-        {/* Center quick jump trigger */}
+        {/* Center Spotlight-style quick jump bar */}
         <Button
           variant="outline"
-          size="xs"
+          size="sm"
           icon="search"
           onPress={() => quickOpenOpen.set(true)}
           accessibilityLabel={t("menu.quick_open")}
-          class="mx-2 max-w-64 min-w-28 flex-1 justify-between bg-background/80 px-2.5"
+          class="mx-3 h-7 max-w-80 min-w-36 flex-1 justify-between bg-card/85 px-2.5 shadow-none"
         >
           <Text class="flex-1 truncate text-xs text-muted-foreground">
             {t("command.quick_open_placeholder")}
           </Text>
-          <Text class="font-mono text-[10px] text-muted-foreground">
-            {shortcutLabel(SHORTCUTS.quickOpen)}
-          </Text>
+          <View class="rounded bg-muted px-1.5 py-0.5">
+            <Text class="font-mono text-[10px] text-muted-foreground">
+              {shortcutLabel(SHORTCUTS.quickOpen)}
+            </Text>
+          </View>
         </Button>
 
         {/* Right utilities */}
@@ -274,22 +281,18 @@ export function AppShell(props: AppShellSlots) {
               </View>
             );
           }
-          const tab = () => tabsById()[dockTab.panel];
+          const tab = tabsById()[dockTab.panel];
           return (
             <View class="flex-row items-center gap-1.5">
-              <If when={tab()}>
-                {(current) => (
-                  <>
-                    <Icon name={tabIcon(current())} size={12} tone="muted-foreground" />
-                    <Text class="max-w-40 truncate text-xs text-foreground">
-                      {current().title}
-                    </Text>
-                    <If when={current().dirty}>
-                      <View class="size-1.5 rounded-full bg-primary" />
-                    </If>
-                  </>
-                )}
-              </If>
+              {tab && (
+                <>
+                  <Icon name={tabIcon(tab)} size={12} tone="muted-foreground" />
+                  <Text class="max-w-40 truncate text-xs text-foreground">
+                    {tab.title}
+                  </Text>
+                  {tab.dirty && <View class="size-1.5 rounded-full bg-primary" />}
+                </>
+              )}
               <IconButton
                 icon="x"
                 size="xs"
@@ -334,39 +337,38 @@ export function AppShell(props: AppShellSlots) {
           <Text class="text-[11px] text-muted-foreground">
             {statusInfo().connectionLabel ?? t("app.no_connection")}
           </Text>
-          <If when={statusInfo().message}>
-            {(msg) => (
-              <>
-                <Separator vertical class="h-3" />
-                <Text class="text-[11px] text-muted-foreground">{msg()}</Text>
-              </>
-            )}
-          </If>
+          {statusInfo().message && (
+            <>
+              <Separator vertical class="h-3" />
+              <Text class="text-[11px] text-muted-foreground">{statusInfo().message}</Text>
+            </>
+          )}
         </View>
 
         <View class="flex-row items-center gap-3">
-          <If when={statusInfo().pendingChanges && statusInfo().pendingChanges! > 0}>
+          {Boolean(statusInfo().pendingChanges && statusInfo().pendingChanges! > 0) && (
             <Text class="text-[11px] font-medium text-warning">
               {t("shell.status_changes", { count: statusInfo().pendingChanges ?? 0 })}
             </Text>
-          </If>
-          <If when={statusInfo().rowCount !== undefined}>
+          )}
+          {statusInfo().rowCount !== undefined && (
             <Text class="font-mono text-[11px] text-muted-foreground">
               {t("shell.status_rows", { count: statusInfo().rowCount ?? 0 })}
             </Text>
-          </If>
-          <If when={statusInfo().elapsedMs !== undefined}>
+          )}
+          {statusInfo().elapsedMs !== undefined && (
             <Text class="font-mono text-[11px] text-muted-foreground">
               {t("shell.status_elapsed", { ms: statusInfo().elapsedMs ?? 0 })}
             </Text>
-          </If>
+          )}
         </View>
       </View>
 
-      {/* Global overlays */}
+      {/* Global overlays & native secondary windows */}
       <SettingsDialog />
       <ConnectionDialog />
       <PasswordPromptDialog />
+      <MasterUnlockDialog />
       <CreateDbSchemaDialog />
       <CommandPalettes />
       {props.renderOverlays?.()}

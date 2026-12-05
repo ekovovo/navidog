@@ -29,13 +29,13 @@ export function Tabs(props: SegmentedTabsProps) {
       accessibilityLabel={props.accessibilityLabel}
       indicatorClass={
         variant() === "segmented"
-          ? "inset-y-0.5 rounded-[5px] bg-background shadow-xs"
+          ? "inset-y-0.5 rounded-[6px] bg-card shadow-xs"
           : "bottom-0 h-[2px] bg-primary"
       }
       class={
         variant() === "segmented"
-          ? `flex-row items-center gap-0.5 rounded-(--radius) bg-muted p-0.5 ${props.class ?? ""}`
-          : `flex-row items-center gap-1 border-b border-border px-2 ${props.class ?? ""}`
+          ? `flex-row items-center gap-0.5 rounded-[8px] bg-muted/90 p-0.5 ${props.class ?? ""}`
+          : `flex-row items-center gap-1 border-b border-hairline px-2 ${props.class ?? ""}`
       }
     >
       <Each of={props.items} key={(item) => item.id}>

@@ -15,19 +15,18 @@ export interface ModalDialogProps {
 
 const DIALOG_WIDTHS = {
   sm: "w-[400px]",
-  md: "w-[560px]",
-  lg: "w-[720px]",
-  xl: "w-[860px]",
+  md: "w-[540px]",
+  lg: "w-[700px]",
+  xl: "w-[840px]",
 } as const;
 
-/** Styled macOS modal sheet/dialog wrapping `nsh/base` Dialog. */
+/** Centered macOS modal dialog wrapping `nsh/base` Dialog. */
 export function ModalDialog(props: ModalDialogProps) {
   const size = () => props.size ?? "md";
 
   return (
     <BaseDialog
       open={props.open}
-      testID={props.testID}
       animation="fade"
       accessibilityLabel={props.title}
       accessibilityDescription={props.description}
@@ -36,28 +35,39 @@ export function ModalDialog(props: ModalDialogProps) {
       onOpenChange={({ open }) => {
         if (!open) props.onClose();
       }}
-      backdropClass="flex-1 items-center justify-center bg-foreground/20"
-      class={`${DIALOG_WIDTHS[size()]} max-h-[85%] overflow-hidden rounded-xl border border-border bg-card shadow-xl`}
+      backdropClass="bg-scrim"
+      class="flex-1 items-center justify-center p-6"
+      style={{ pointerEvents: "box-none" }}
     >
-      <View class="flex-row items-center justify-between border-b border-border bg-surface-subtle px-4 py-3">
-        <View class="gap-0.5">
-          <Text class="text-sm font-semibold text-card-foreground">{props.title}</Text>
-          <If when={props.description}>
-            {(desc) => <Text class="text-xs text-muted-foreground">{desc()}</Text>}
-          </If>
-        </View>
-        <IconButton icon="x" size="xs" accessibilityLabel="Close dialog" onPress={props.onClose} />
-      </View>
-
-      <View class="flex-1 p-4">{props.children}</View>
-
-      <If when={props.footer}>
-        {(footer) => (
-          <View class="flex-row items-center justify-end gap-2 border-t border-border bg-surface-subtle px-4 py-2.5">
-            {footer()}
+      <View
+        testID={props.testID}
+        class={`${DIALOG_WIDTHS[size()]} max-h-[85%] overflow-hidden border border-border/80 bg-card shadow-2xl`}
+        style={{
+          borderRadius: 14,
+          borderCurve: "continuous",
+          pointerEvents: "auto",
+        }}
+      >
+        <View class="flex-row items-center justify-between border-b border-hairline bg-surface-subtle/70 px-4 py-3">
+          <View class="gap-0.5">
+            <Text class="text-[13px] font-semibold text-card-foreground">{props.title}</Text>
+            <If when={props.description}>
+              {(desc) => <Text class="text-xs text-muted-foreground">{desc()}</Text>}
+            </If>
           </View>
-        )}
-      </If>
+          <IconButton icon="x" size="xs" accessibilityLabel="Close dialog" onPress={props.onClose} />
+        </View>
+
+        <View class="flex-1 p-4">{props.children}</View>
+
+        <If when={props.footer}>
+          {(footer) => (
+            <View class="flex-row items-center justify-end gap-2 border-t border-hairline bg-surface-subtle/60 px-4 py-2.5">
+              {footer()}
+            </View>
+          )}
+        </If>
+      </View>
     </BaseDialog>
   );
 }
@@ -95,7 +105,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         </View>
       }
     >
-      <Text class="text-sm text-card-foreground">{props.body}</Text>
+      <Text class="text-[13px] leading-5 text-card-foreground">{props.body}</Text>
     </ModalDialog>
   );
 }

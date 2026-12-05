@@ -317,40 +317,32 @@ export function NavigatorTree() {
 
   return (
     <View class="flex-1 bg-sidebar">
-      {/* Header */}
-      <View class="h-9 flex-row items-center justify-between border-b border-sidebar-border px-2.5">
-        <Text class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {t("shell.sidebar_title")}
-        </Text>
-        <View class="flex-row items-center gap-0.5">
-          <IconButton
-            icon="plus"
-            size="xs"
-            accessibilityLabel={t("app.new_connection_cta")}
-            tooltip={t("app.new_connection_cta")}
-            onPress={openNewConnectionDialog}
-          />
-          <IconButton
-            icon="refresh"
-            size="xs"
-            accessibilityLabel={t("common.refresh")}
-            tooltip={t("common.refresh")}
-            onPress={() => {
-              const cid = selectedConnId();
-              if (cid && connectedStatus()[cid]) {
-                void refreshDatabases(cid);
-              }
-            }}
-          />
-        </View>
-      </View>
-
-      {/* Search filter */}
-      <View class="border-b border-sidebar-border px-2 py-1.5">
+      {/* Search filter + compact actions (Dock tab already shows Connections title) */}
+      <View class="flex-row items-center gap-1 border-b border-sidebar-border px-2 py-2">
         <SearchInput
           value={filter()}
           onChange={(v) => filter.set(v)}
           placeholder={t("navigator.search_placeholder")}
+          class="flex-1"
+        />
+        <IconButton
+          icon="plus"
+          size="xs"
+          accessibilityLabel={t("app.new_connection_cta")}
+          tooltip={t("app.new_connection_cta")}
+          onPress={openNewConnectionDialog}
+        />
+        <IconButton
+          icon="refresh"
+          size="xs"
+          accessibilityLabel={t("common.refresh")}
+          tooltip={t("common.refresh")}
+          onPress={() => {
+            const cid = selectedConnId();
+            if (cid && connectedStatus()[cid]) {
+              void refreshDatabases(cid);
+            }
+          }}
         />
       </View>
 
