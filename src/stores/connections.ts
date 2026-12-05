@@ -62,6 +62,12 @@ export const loadingScopes = signal<Record<string, boolean>>({});
 /** Non-reactive cache of already-loaded object & schema scopes to avoid re-fetching on tree re-expand. */
 const loadedObjectScopes = new Set<string>();
 const loadedSchemaScopes = new Set<string>();
+/** Non-reactive cache of inspected object metadata/DDL to avoid re-fetching when switching objects. */
+const inspectedObjectCache = new Map<
+  string,
+  { metadata: TableMetadata | null; ddl: string | null }
+>();
+let inspectRequestSeq = 0;
 
 function clearLoadedScopesForConnection(connectionId: string): void {
   const objPrefix = `objs:${connectionId}:`;
@@ -71,6 +77,10 @@ function clearLoadedScopesForConnection(connectionId: string): void {
   const scPrefix = `${connectionId}::`;
   for (const key of loadedSchemaScopes) {
     if (key.startsWith(scPrefix)) loadedSchemaScopes.delete(key);
+  }
+  const inspPrefix = `${connectionId}::`;
+  for (const key of inspectedObjectCache.keys()) {
+    if (key.startsWith(inspPrefix)) inspectedObjectCache.delete(key);
   }
 }
 export const databasesByConn = signal<Record<string, DatabaseInfo[]>>({});
@@ -475,6 +485,10 @@ export async function refreshAllObjects(
   if (!cfg) return;
   const loadKey = `objs:${connectionId}:${database ?? ""}:${schema ?? ""}`;
   loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
+  const scopeInspPrefix = `${connectionId}::${database ?? ""}::${schema ?? ""}::`;
+  for (const key of inspectedObjectCache.keys()) {
+    if (key.startsWith(scopeInspPrefix)) inspectedObjectCache.delete(key);
+  }
   const kinds: ObjectKind[] =
     cfg.dialect === "sqlite"
       ? ["table", "view", "trigger"]
@@ -526,9 +540,30 @@ export async function inspectObject(
   kind: ObjectKind,
   name: string,
   summary?: ObjectSummary,
+  forceRefresh = false,
 ): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
+  const cacheKey = `${connectionId}::${database ?? ""}::${schema ?? ""}::${kind}::${name}`;
+  const cached = !forceRefresh ? inspectedObjectCache.get(cacheKey) : undefined;
+  const mySeq = ++inspectRequestSeq;
+
+  if (cached) {
+    inspectorTarget.set({
+      connectionId,
+      dialect: cfg.dialect,
+      database: database ?? null,
+      schema: schema ?? null,
+      kind,
+      name,
+      summary,
+      metadata: cached.metadata,
+      ddl: cached.ddl,
+      loading: false,
+    });
+    return;
+  }
+
   inspectorTarget.set({
     connectionId,
     dialect: cfg.dialect,
@@ -549,6 +584,8 @@ export async function inspectObject(
         : Promise.resolve(null),
       nativeApi.objectDdl(connectionId, kind, name, database, schema).catch(() => ""),
     ]);
+    inspectedObjectCache.set(cacheKey, { metadata, ddl });
+    if (mySeq !== inspectRequestSeq) return;
     inspectorTarget.set({
       connectionId,
       dialect: cfg.dialect,
@@ -562,6 +599,7 @@ export async function inspectObject(
       loading: false,
     });
   } catch {
+    if (mySeq !== inspectRequestSeq) return;
     inspectorTarget.update((cur) => (cur ? { ...cur, loading: false } : null));
   }
 }
