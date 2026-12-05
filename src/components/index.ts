@@ -45,4 +45,12 @@ export {
   type DataGridProps,
   type StagedRowVisuals,
 } from "./DataGrid";
-export { TitleBar as WindowTitleBar, Toolbar, ToolbarGroup, ToolbarSeparator, MenuBar } from "nsh/base";
+export {
+  MenuBar,
+  ResizablePanel,
+  ResizablePanelGroup,
+  TitleBar as WindowTitleBar,
+  Toolbar,
+  ToolbarGroup,
+  ToolbarSeparator,
+} from "nsh/base";

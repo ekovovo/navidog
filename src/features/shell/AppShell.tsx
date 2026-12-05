@@ -43,6 +43,7 @@ import { ConnectionDialog, PasswordPromptDialog } from "../connections/Connectio
 import { InspectorPanel } from "../inspector/InspectorPanel";
 import { NavigatorTree } from "../navigator/NavigatorTree";
 import { ObjectListView } from "../objects/ObjectListView";
+import { QueryWorkbench } from "../query/QueryWorkbench";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { TableViewer } from "../table-viewer/TableViewer";
 import { loadConnectionStore } from "../../stores/connections";
@@ -307,6 +308,7 @@ export function AppShell(props: AppShellSlots) {
           if (props.renderTabContent) return props.renderTabContent(tab);
           if (tab.kind === "objects") return <ObjectListView tab={tab} />;
           if (tab.kind === "table") return <TableViewer tab={tab} />;
+          if (tab.kind === "query") return <QueryWorkbench tab={tab} />;
           return (
             <View class="flex-1 items-center justify-center bg-background">
               <Text class="text-xs text-muted-foreground">{tab.title}</Text>

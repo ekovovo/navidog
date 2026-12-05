@@ -87,6 +87,7 @@ export function bindGlobalShortcuts(): () => void {
       [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
       [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
       [SHORTCUTS.runQuery]: () => activeHandlers.onRunQuery?.(),
+      [SHORTCUTS.runQueryAlt]: () => activeHandlers.onRunQuery?.(),
       [SHORTCUTS.runAll]: () => activeHandlers.onRunAll?.(),
       [SHORTCUTS.saveOrApply]: () => activeHandlers.onSaveOrApply?.(),
     },
