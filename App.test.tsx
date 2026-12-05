@@ -1,14 +1,26 @@
 import { open, test } from "nsh/test";
 
-test("renders unified shell, opens settings, and checks update channels", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800 });
-  await app.waitFor("Welcome to Navidog");
+function assert(cond: unknown, msg: string): void {
+  if (!cond) throw new Error(`Assertion failed: ${msg}`);
+}
 
-  // Open Settings from toolbar button
+test("renders unified macOS shell, opens native Settings window with Security & Updates tabs", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  await app.waitFor("Welcome to Navidog");
+  assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
+
+  // Open Settings from toolbar button -> opens native secondary <Window id="settings">
   await app.press("label:Settings…");
+  await app.waitUntil(() => app.windowIds().includes("settings"));
   await app.waitFor("id:settings-dialog");
   await app.waitFor("Appearance");
   await app.waitFor("Accent Color");
+
+  // Switch to Security tab and verify Single Master Key / Master Password encryption controls
+  await app.press("Security");
+  await app.waitFor("PASSWORD ENCRYPTION");
+  await app.waitFor("Single Machine Key (Keychain)");
+  await app.waitFor("Set Master Password");
 
   // Switch to Updates tab and verify Stable/Nightly channel controls
   await app.press("Updates");
@@ -20,16 +32,26 @@ test("renders unified shell, opens settings, and checks update channels", async 
   await app.press("About");
   await app.waitFor("Version 0.1.0 (Build 1)");
 
-  // Close settings
-  await app.press("Close");
+  // Close the secondary Settings window via window close button
+  await app.window("settings").pressClose();
+  await app.waitUntil(() => !app.windowIds().includes("settings"));
 });
 
-test("opens command palette and switches theme and language", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800 });
+test("centers Command Palette and switches theme and language", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
   await app.press("label:Command Palette…");
   await app.waitFor("id:command-palette");
+
+  const box = app.layout("id:command-palette");
+  assert(box !== null, "command palette layout should exist");
+  assert(
+    box!.x > 200 && box!.x + box!.width < 1080,
+    `command palette should be horizontally centered on 1280px window, got x=${box!.x} width=${box!.width}`,
+  );
+  assert(box!.y >= 60, `command palette should have top offset, got y=${box!.y}`);
+
   await app.press("Switch Appearance to Dark");
 
   await app.press("label:Command Palette…");
@@ -38,11 +60,12 @@ test("opens command palette and switches theme and language", async () => {
   await app.waitFor("欢迎使用 Navidog");
 });
 
-test("opens New Connection dialog and switches dialect tabs", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800 });
+test("opens New Connection in native secondary window and switches dialect tabs", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
   await app.press("New Connection");
+  await app.waitUntil(() => app.windowIds().includes("connection-editor"));
   await app.waitFor("PostgreSQL");
   await app.waitFor("Parse URI");
   await app.waitFor("SSL / TLS");
@@ -50,10 +73,11 @@ test("opens New Connection dialog and switches dialect tabs", async () => {
   await app.press("SQLite");
   await app.waitFor("Database File");
   await app.press("Cancel");
+  await app.waitUntil(() => !app.windowIds().includes("connection-editor"));
 });
 
 test("opens SQL Query Workbench with editor, transactions, and result tabs", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800 });
+  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
   await app.waitFor("Welcome to Navidog");
 
   await app.press("New SQL Query");

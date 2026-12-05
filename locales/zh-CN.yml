@@ -103,6 +103,7 @@ settings:
   title: 偏好设置
   tab_general: 常规
   tab_editor: 编辑器与表格
+  tab_security: 安全与密码
   tab_updates: 软件更新
   tab_about: 关于
   appearance: 外观模式
@@ -137,6 +138,28 @@ settings:
   update_failed: "检查更新失败：%{error}"
   version_label: 版本 %{version} (Build %{build})
 
+security:
+  title: 凭据主密钥加密
+  subtitle: 所有数据库密码与 SSH 密钥均由单一主密钥（XChaCha20-Poly1305）加密存储，避免每个连接逐一触发系统钥匙串授权弹窗。
+  mode_label: 当前加密模式
+  mode_machine: 单一设备密钥（系统钥匙串）
+  mode_master: 单一主密码（Argon2id）
+  status_unlocked: 已解锁
+  status_locked: 已锁定
+  stored_secrets: "已加密凭据 %{count} 项"
+  set_master: 设置主密码
+  change_master: 修改主密码
+  remove_master: 移除主密码
+  current_password: 当前主密码
+  new_password: 新主密码
+  confirm_password: 确认新主密码
+  password_mismatch: 两次输入的主密码不一致。
+  unlock_title: 解锁 Navidog 凭据库
+  unlock_prompt: 输入您的主密码以在本次会话中一次性解锁所有已保存的数据库连接密码。
+  unlock_cta: 解锁
+  lock_cta: 立即锁定
+  updated_notice: 主密码配置已更新，所有凭据已重新加密。
+
 connection:
   title_new: 新建连接
   title_edit: 编辑连接
@@ -156,7 +179,7 @@ connection:
   port: 端口
   username: 用户名
   password: 密码
-  save_password: 保存密码至系统钥匙串
+  save_password: 加密保存密码
   database: 默认数据库
   sqlite_path: 数据库文件
   sqlite_mode_existing: 打开已有 SQLite 文件

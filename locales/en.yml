@@ -103,6 +103,7 @@ settings:
   title: Settings
   tab_general: General
   tab_editor: Editor & Grid
+  tab_security: Security
   tab_updates: Updates
   tab_about: About
   appearance: Appearance
@@ -137,6 +138,28 @@ settings:
   update_failed: "Update check failed: %{error}"
   version_label: Version %{version} (Build %{build})
 
+security:
+  title: Password Encryption
+  subtitle: All database passwords and SSH secrets are encrypted with a single key (XChaCha20-Poly1305) so you are never prompted once per connection.
+  mode_label: Encryption Mode
+  mode_machine: Single Machine Key (Keychain)
+  mode_master: Master Password (Argon2id)
+  status_unlocked: Unlocked
+  status_locked: Locked
+  stored_secrets: "%{count} encrypted secret(s)"
+  set_master: Set Master Password
+  change_master: Change Master Password
+  remove_master: Remove Master Password
+  current_password: Current Master Password
+  new_password: New Master Password
+  confirm_password: Confirm Master Password
+  password_mismatch: Passwords do not match.
+  unlock_title: Unlock Navidog Vault
+  unlock_prompt: Enter your single Master Password to unlock all saved database credentials for this session.
+  unlock_cta: Unlock
+  lock_cta: Lock Now
+  updated_notice: Master password settings updated.
+
 connection:
   title_new: New Connection
   title_edit: Edit Connection
@@ -156,7 +179,7 @@ connection:
   port: Port
   username: Username
   password: Password
-  save_password: Save password in system keychain
+  save_password: Save encrypted password
   database: Database
   sqlite_path: Database File
   sqlite_mode_existing: Existing SQLite File

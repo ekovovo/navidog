@@ -91,7 +91,7 @@ export const statusInfo = signal<StatusInfo>({});
 
 // Global overlays & dialogs
 export const settingsOpen = signal(false);
-export const settingsInitialTab = signal<"general" | "editor" | "updates" | "about">("general");
+export const settingsInitialTab = signal<"general" | "editor" | "security" | "updates" | "about">("general");
 export const commandPaletteOpen = signal(false);
 export const quickOpenOpen = signal(false);
 export const connectionDialogState = signal<{ open: boolean; editId?: string | null }>({
@@ -252,7 +252,7 @@ export function toggleInspector(): void {
   }));
 }
 
-export function openSettings(tab: "general" | "editor" | "updates" | "about" = "general"): void {
+export function openSettings(tab: "general" | "editor" | "security" | "updates" | "about" = "general"): void {
   settingsInitialTab.set(tab);
   settingsOpen.set(true);
 }

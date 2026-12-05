@@ -1,4 +1,6 @@
-import { effect, signal, Text, View } from "nsh";
+import { Scroll, Text, View, effect, platform, signal } from "nsh";
+import { Button as BaseButton, TitleBar } from "nsh/base";
+import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -23,33 +25,61 @@ import {
   createDefaultConnection,
   getConnectionById,
   groups,
+  masterUnlockPrompt,
   passwordPrompt,
+  refreshVaultStatus,
   saveConnectionConfig,
 } from "../../stores/connections";
 import { closeConnectionDialog, connectionDialogState } from "../../stores/workspace";
 
+const DIALECTS: { value: Dialect; label: string; defaultPort: number; defaultUser: string }[] = [
+  { value: "postgres", label: "PostgreSQL", defaultPort: 5432, defaultUser: "postgres" },
+  { value: "mysql", label: "MySQL", defaultPort: 3306, defaultUser: "root" },
+  { value: "mariadb", label: "MariaDB", defaultPort: 3306, defaultUser: "root" },
+  { value: "sqlite", label: "SQLite", defaultPort: 0, defaultUser: "" },
+];
+
 const COLOR_DOTS = [
   { id: "", label: "Default", hex: "#8E8E93" },
-  { id: "#007AFF", label: "Blue", hex: "#007AFF" },
-  { id: "#34C759", label: "Green", hex: "#34C759" },
-  { id: "#FF9F0A", label: "Amber", hex: "#FF9F0A" },
-  { id: "#FF453A", label: "Red", hex: "#FF453A" },
-  { id: "#AF52DE", label: "Purple", hex: "#AF52DE" },
+  { id: "blue", label: "Blue", hex: "#007AFF" },
+  { id: "green", label: "Green", hex: "#34C759" },
+  { id: "amber", label: "Amber", hex: "#FF9500" },
+  { id: "red", label: "Red", hex: "#FF3B30" },
+  { id: "purple", label: "Purple", hex: "#AF52DE" },
 ];
 
-const DIALECTS: { value: Dialect; label: string; port: number }[] = [
-  { value: "mysql", label: "MySQL", port: 3306 },
-  { value: "mariadb", label: "MariaDB", port: 3306 },
-  { value: "postgres", label: "PostgreSQL", port: 5432 },
-  { value: "sqlite", label: "SQLite", port: 0 },
-];
+type ConnectionTab = "general" | "ssl" | "ssh" | "advanced";
 
+/** Grouped macOS form card with continuous squircle corners. */
+function FormCard(props: { title?: string; children?: unknown }) {
+  return (
+    <View class="gap-1.5">
+      {Boolean(props.title) && (
+        <Text class="px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {props.title}
+        </Text>
+      )}
+      <View
+        class="gap-3 border border-border bg-card p-3.5"
+        style={{ borderRadius: 10, borderCurve: "continuous" }}
+      >
+        {props.children as any}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Create / Edit database connection window.
+ * Opens as a native secondary `<Window id="connection-editor">` on desktop
+ * (falling back to a centered modal dialog off desktop).
+ */
 export function ConnectionDialog() {
-  const tab = signal("general");
   const draft = signal<ConnectionConfig>(createDefaultConnection("postgres"));
   const dbPassword = signal("");
   const sshSecret = signal("");
   const uriInput = signal("");
+  const tab = signal<ConnectionTab>("general");
   const testing = signal(false);
   const testResult = signal<{ ok: boolean; message: string } | null>(null);
   const formError = signal<string | null>(null);
@@ -57,36 +87,40 @@ export function ConnectionDialog() {
   effect(() => {
     const state = connectionDialogState();
     if (!state.open) return;
-    const existing = state.editId ? getConnectionById(state.editId) : undefined;
-    draft.set(existing ? JSON.parse(JSON.stringify(existing)) : createDefaultConnection("postgres"));
-    dbPassword.set("");
-    sshSecret.set("");
-    uriInput.set("");
     testResult.set(null);
     formError.set(null);
+    uriInput.set("");
     tab.set("general");
+    dbPassword.set("");
+    sshSecret.set("");
+    if (state.editId) {
+      const existing = getConnectionById(state.editId);
+      if (existing) {
+        draft.set({
+          ...existing,
+          ssl: { ...existing.ssl },
+          ssh: { ...existing.ssh },
+          extraParams: { ...(existing.extraParams ?? {}) },
+        });
+        return;
+      }
+    }
+    draft.set(createDefaultConnection("postgres"));
   });
 
-  const patch = (updates: Partial<ConnectionConfig>) =>
-    draft.update((d) => ({ ...d, ...updates }));
+  const patch = (partial: Partial<ConnectionConfig>) => {
+    draft.update((cur) => ({ ...cur, ...partial }));
+  };
 
   const selectDialect = (d: Dialect) => {
-    const preset = DIALECTS.find((item) => item.value === d);
+    const meta = DIALECTS.find((x) => x.value === d)!;
     draft.update((cur) => ({
       ...cur,
       dialect: d,
-      port: preset?.port ?? cur.port,
+      port: meta.defaultPort,
       host: d === "sqlite" ? "" : cur.host || "127.0.0.1",
-      username:
-        d === "sqlite"
-          ? ""
-          : d === "postgres"
-            ? cur.username === "root" || !cur.username
-              ? "postgres"
-              : cur.username
-            : cur.username === "postgres" || !cur.username
-              ? "root"
-              : cur.username,
+      username: d === "sqlite" ? "" : cur.username || meta.defaultUser,
+      database: d === "postgres" ? cur.database ?? "postgres" : cur.database,
       sqlitePath: d === "sqlite" ? cur.sqlitePath || ":memory:" : cur.sqlitePath,
     }));
   };
@@ -146,87 +180,92 @@ export function ConnectionDialog() {
         void connectToConnection(saved.id, dbPassword() || null, sshSecret() || null);
       }
     } catch (err) {
-      formError.set(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes("locked")) {
+        masterUnlockPrompt.set({
+          error: null,
+          onUnlocked: () => {
+            void handleSave();
+          },
+        });
+        return;
+      }
+      formError.set(msg);
     }
   };
 
   const isSqlite = () => draft().dialect === "sqlite";
+  const windowTitle = () =>
+    connectionDialogState().editId ? t("connection.title_edit") : t("connection.title_new");
 
-  return (
-    <ModalDialog
-      testID="connection-dialog"
-      open={connectionDialogState().open}
-      onClose={closeConnectionDialog}
-      title={connectionDialogState().editId ? t("connection.title_edit") : t("connection.title_new")}
-      size="lg"
-      footer={
-        <View class="flex-1 flex-row items-center justify-between">
-          <Button
-            variant="outline"
-            size="sm"
-            busy={testing()}
-            label={testing() ? t("connection.testing") : t("connection.test_connection")}
-            onPress={() => void handleTest()}
-          />
-          <View class="flex-row items-center gap-2">
-            <Button variant="outline" size="sm" label={t("common.cancel")} onPress={closeConnectionDialog} />
-            <Button variant="primary" size="sm" label={t("common.save")} onPress={() => void handleSave()} />
-          </View>
-        </View>
-      }
-    >
-      <View class="gap-3">
-        {/* Dialect selector pills */}
-        <View class="flex-row gap-2">
-          <Each of={DIALECTS} key={(d) => d.value}>
-            {(d) => (
-              <Button
-                variant={draft().dialect === d().value ? "primary" : "outline"}
-                size="sm"
-                label={d().label}
-                class="flex-1"
-                onPress={() => selectDialect(d().value)}
-              />
-            )}
-          </Each>
-        </View>
+  const FormBody = () => (
+    <View class="gap-3.5">
+      {/* Dialect segmented selector */}
+      <View
+        class="flex-row gap-1 border border-border bg-surface-subtle p-1"
+        style={{ borderRadius: 9, borderCurve: "continuous" }}
+      >
+        {DIALECTS.map((d) => {
+          const active = () => draft().dialect === d.value;
+          return (
+            <BaseButton
+              onPress={() => selectDialect(d.value)}
+              class={`flex-1 items-center justify-center py-1.5 ${
+                active()
+                  ? "bg-card shadow-xs"
+                  : "bg-transparent hover:bg-accent/60"
+              }`}
+              style={{ borderRadius: 6, borderCurve: "continuous" }}
+            >
+              <Text
+                class={`text-xs ${
+                  active() ? "font-semibold text-foreground" : "font-medium text-muted-foreground"
+                }`}
+              >
+                {d.label}
+              </Text>
+            </BaseButton>
+          );
+        })}
+      </View>
 
-        {/* Quick URI import */}
-        <View class="flex-row items-center gap-2">
-          <TextInput
-            value={uriInput()}
-            onChange={(v) => uriInput.set(v)}
-            placeholder={t("connection.uri_placeholder")}
-            monospace
-            class="flex-1"
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            label={t("connection.parse_uri")}
-            onPress={handleImportUri}
-          />
-        </View>
-
-        <Tabs
-          value={tab()}
-          onChange={(v) => tab.set(v)}
-          items={[
-            { id: "general", label: t("connection.tab_general") },
-            { id: "ssl", label: t("connection.tab_ssl") },
-            { id: "ssh", label: t("connection.tab_ssh") },
-            { id: "advanced", label: t("connection.tab_advanced") },
-          ]}
+      {/* Quick URI import */}
+      <View class="flex-row items-center gap-2">
+        <TextInput
+          value={uriInput()}
+          onChange={(v: string) => uriInput.set(v)}
+          placeholder={t("connection.uri_placeholder")}
+          monospace
+          class="flex-1"
         />
+        <Button
+          variant="outline"
+          size="sm"
+          label={t("connection.parse_uri")}
+          onPress={handleImportUri}
+        />
+      </View>
 
-        {/* General tab */}
-        <If when={tab() === "general"}>
-          <View class="gap-3 pt-1">
+      <Tabs
+        value={tab()}
+        onChange={(v: string) => tab.set(v as ConnectionTab)}
+        items={[
+          { id: "general", label: t("connection.tab_general") },
+          { id: "ssl", label: t("connection.tab_ssl") },
+          { id: "ssh", label: t("connection.tab_ssh") },
+          { id: "advanced", label: t("connection.tab_advanced") },
+        ]}
+      />
+
+      {/* General tab */}
+      {tab() === "general" && (
+        <View class="gap-3">
+          <FormCard>
             <View class="flex-row gap-3">
               <Field
                 label={t("connection.name")}
                 value={draft().name}
-                onChange={(v) => patch({ name: v })}
+                onChange={(v: string) => patch({ name: v })}
                 placeholder="Production Postgres"
                 class="flex-1"
               />
@@ -235,7 +274,7 @@ export function ConnectionDialog() {
                 <Select
                   accessibilityLabel={t("connection.group")}
                   value={draft().groupId ?? ""}
-                  onChange={(v) => patch({ groupId: v || null })}
+                  onChange={(v: string | null) => patch({ groupId: v || null })}
                   options={[
                     { value: "", label: t("common.none") },
                     ...groups().map((g) => ({ value: g.id, label: g.name })),
@@ -244,23 +283,23 @@ export function ConnectionDialog() {
               </View>
             </View>
 
-            <If when={isSqlite()}>
+            {isSqlite() && (
               <Field
                 label={t("connection.sqlite_path")}
                 value={draft().sqlitePath ?? ""}
-                onChange={(v) => patch({ sqlitePath: v })}
+                onChange={(v: string) => patch({ sqlitePath: v })}
                 placeholder="/path/to/database.db or :memory:"
                 monospace
               />
-            </If>
+            )}
 
-            <If when={!isSqlite()}>
+            {!isSqlite() && (
               <View class="gap-3">
                 <View class="flex-row gap-3">
                   <Field
                     label={t("connection.host")}
                     value={draft().host}
-                    onChange={(v) => patch({ host: v })}
+                    onChange={(v: string) => patch({ host: v })}
                     placeholder="127.0.0.1"
                     monospace
                     class="flex-1"
@@ -268,7 +307,7 @@ export function ConnectionDialog() {
                   <Field
                     label={t("connection.port")}
                     value={String(draft().port)}
-                    onChange={(v) => patch({ port: Number(v) || 0 })}
+                    onChange={(v: string) => patch({ port: Number(v) || 0 })}
                     monospace
                     class="w-28"
                   />
@@ -278,14 +317,14 @@ export function ConnectionDialog() {
                   <Field
                     label={t("connection.username")}
                     value={draft().username}
-                    onChange={(v) => patch({ username: v })}
+                    onChange={(v: string) => patch({ username: v })}
                     monospace
                     class="flex-1"
                   />
                   <Field
                     label={t("connection.password")}
                     value={dbPassword()}
-                    onChange={(v) => dbPassword.set(v)}
+                    onChange={(v: string) => dbPassword.set(v)}
                     placeholder="••••••••"
                     masked
                     class="flex-1"
@@ -296,7 +335,7 @@ export function ConnectionDialog() {
                   <Field
                     label={t("connection.database")}
                     value={draft().database ?? ""}
-                    onChange={(v) => patch({ database: v || null })}
+                    onChange={(v: string) => patch({ database: v || null })}
                     placeholder="Optional default database"
                     monospace
                     class="flex-1"
@@ -304,227 +343,314 @@ export function ConnectionDialog() {
                   <View class="pb-1.5">
                     <Switch
                       checked={draft().savePassword}
-                      onChange={(v) => patch({ savePassword: v })}
+                      onChange={(v: boolean) => patch({ savePassword: v })}
                       label={t("connection.save_password")}
                     />
                   </View>
                 </View>
               </View>
-            </If>
+            )}
 
-            {/* Accent color dot picker */}
-            <View class="flex-row items-center justify-between pt-1">
+            {/* Accent color tag */}
+            <View class="flex-row items-center justify-between border-t border-hairline pt-2.5">
               <Text class="text-xs text-muted-foreground">{t("connection.color")}</Text>
               <View class="flex-row items-center gap-1.5">
-                <Each of={COLOR_DOTS} key={(d) => d.label}>
-                  {(dot) => (
-                    <Button
-                      variant={(draft().color ?? "") === dot().id ? "outline" : "ghost"}
-                      size="xs"
-                      onPress={() => patch({ color: dot().id || null })}
-                      accessibilityLabel={dot().label}
-                    >
-                      <View class="flex-row items-center gap-1.5">
-                        <View
-                          class="size-2.5 rounded-full"
-                          style={{ backgroundColor: dot().hex }}
-                        />
-                        <Text class="text-[11px] text-foreground">{dot().label}</Text>
-                      </View>
-                    </Button>
-                  )}
-                </Each>
+                {COLOR_DOTS.map((dot) => (
+                  <Button
+                    variant={(draft().color ?? "") === dot.id ? "outline" : "ghost"}
+                    size="xs"
+                    onPress={() => patch({ color: dot.id || null })}
+                    accessibilityLabel={dot.label}
+                  >
+                    <View class="flex-row items-center gap-1.5">
+                      <View
+                        class="size-2.5 rounded-full"
+                        style={{ backgroundColor: dot.hex }}
+                      />
+                      <Text class="text-[11px] text-foreground">{dot.label}</Text>
+                    </View>
+                  </Button>
+                ))}
               </View>
             </View>
-          </View>
-        </If>
+          </FormCard>
+        </View>
+      )}
 
-        {/* SSL tab */}
-        <If when={tab() === "ssl"}>
-          <View class="gap-3 pt-1">
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">{t("connection.ssl_mode")}</Text>
-              <Select
-                accessibilityLabel={t("connection.ssl_mode")}
-                value={draft().ssl.mode}
-                onChange={(v) =>
-                  patch({
-                    ssl: {
-                      ...draft().ssl,
-                      enabled: (v ?? "disable") !== "disable",
-                      mode: (v ?? "disable") as SslMode,
-                    },
-                  })
-                }
-                options={[
-                  { value: "disable", label: "Disable" },
-                  { value: "prefer", label: "Prefer" },
-                  { value: "require", label: "Require" },
-                  { value: "verify-ca", label: "Verify CA" },
-                  { value: "verify-full", label: "Verify Full" },
-                ]}
-              />
-            </View>
-            <Field
-              label={t("connection.ssl_ca")}
-              value={draft().ssl.caCertPath ?? ""}
-              onChange={(v) => patch({ ssl: { ...draft().ssl, caCertPath: v || null } })}
-              placeholder="/path/to/ca.pem"
-              monospace
-            />
-            <Field
-              label={t("connection.ssl_cert")}
-              value={draft().ssl.clientCertPath ?? ""}
-              onChange={(v) => patch({ ssl: { ...draft().ssl, clientCertPath: v || null } })}
-              placeholder="/path/to/client-cert.pem"
-              monospace
+      {/* SSL tab */}
+      {tab() === "ssl" && (
+        <FormCard>
+          <View class="gap-1">
+            <Text class="text-xs font-medium text-foreground">{t("connection.ssl_mode")}</Text>
+            <Select
+              accessibilityLabel={t("connection.ssl_mode")}
+              value={draft().ssl.mode}
+              onChange={(v: string | null) =>
+                patch({
+                  ssl: {
+                    ...draft().ssl,
+                    enabled: (v ?? "disable") !== "disable",
+                    mode: (v ?? "disable") as SslMode,
+                  },
+                })
+              }
+              options={[
+                { value: "disable", label: "Disable" },
+                { value: "prefer", label: "Prefer" },
+                { value: "require", label: "Require" },
+                { value: "verify-ca", label: "Verify CA" },
+                { value: "verify-full", label: "Verify Full" },
+              ]}
             />
           </View>
-        </If>
+          <Field
+            label={t("connection.ssl_ca")}
+            value={draft().ssl.caCertPath ?? ""}
+            onChange={(v: string) => patch({ ssl: { ...draft().ssl, caCertPath: v || null } })}
+            placeholder="/path/to/ca.pem"
+            monospace
+          />
+          <Field
+            label={t("connection.ssl_cert")}
+            value={draft().ssl.clientCertPath ?? ""}
+            onChange={(v: string) => patch({ ssl: { ...draft().ssl, clientCertPath: v || null } })}
+            placeholder="/path/to/client-cert.pem"
+            monospace
+          />
+        </FormCard>
+      )}
 
-        {/* SSH tab */}
-        <If when={tab() === "ssh"}>
-          <View class="gap-3 pt-1">
-            <Switch
-              checked={draft().ssh.enabled}
-              onChange={(enabled) => patch({ ssh: { ...draft().ssh, enabled } })}
-              label={t("connection.ssh_enable")}
-            />
-            <If when={draft().ssh.enabled}>
-              <View class="gap-3">
-                <View class="flex-row gap-3">
-                  <Field
-                    label={t("connection.ssh_host")}
-                    value={draft().ssh.host}
-                    onChange={(host) => patch({ ssh: { ...draft().ssh, host } })}
-                    placeholder="bastion.example.com"
-                    monospace
-                    class="flex-1"
-                  />
-                  <Field
-                    label={t("connection.ssh_port")}
-                    value={String(draft().ssh.port)}
-                    onChange={(v) => patch({ ssh: { ...draft().ssh, port: Number(v) || 22 } })}
-                    monospace
-                    class="w-24"
-                  />
-                </View>
-                <View class="flex-row gap-3">
-                  <Field
-                    label={t("connection.ssh_user")}
-                    value={draft().ssh.username}
-                    onChange={(username) => patch({ ssh: { ...draft().ssh, username } })}
-                    monospace
-                    class="flex-1"
-                  />
-                  <View class="w-40 gap-1">
-                    <Text class="text-xs font-medium text-foreground">
-                      {t("connection.ssh_auth_method")}
-                    </Text>
-                    <Select
-                      accessibilityLabel={t("connection.ssh_auth_method")}
-                      value={draft().ssh.authMethod}
-                      onChange={(v) =>
-                        patch({
-                          ssh: {
-                            ...draft().ssh,
-                            authMethod: (v ?? "password") as SshAuthMethod,
-                          },
-                        })
-                      }
-                      options={[
-                        { value: "password", label: t("connection.ssh_auth_password") },
-                        { value: "privateKey", label: t("connection.ssh_auth_key") },
-                      ]}
-                    />
-                  </View>
-                </View>
-                <If when={draft().ssh.authMethod === "privateKey"}>
-                  <Field
-                    label={t("connection.ssh_key_path")}
-                    value={draft().ssh.privateKeyPath ?? ""}
-                    onChange={(v) =>
-                      patch({ ssh: { ...draft().ssh, privateKeyPath: v || null } })
+      {/* SSH tab */}
+      {tab() === "ssh" && (
+        <FormCard>
+          <Switch
+            checked={draft().ssh.enabled}
+            onChange={(enabled: boolean) => patch({ ssh: { ...draft().ssh, enabled } })}
+            label={t("connection.ssh_enable")}
+          />
+          {draft().ssh.enabled && (
+            <View class="gap-3">
+              <View class="flex-row gap-3">
+                <Field
+                  label={t("connection.ssh_host")}
+                  value={draft().ssh.host}
+                  onChange={(host: string) => patch({ ssh: { ...draft().ssh, host } })}
+                  placeholder="bastion.example.com"
+                  monospace
+                  class="flex-1"
+                />
+                <Field
+                  label={t("connection.ssh_port")}
+                  value={String(draft().ssh.port)}
+                  onChange={(v: string) => patch({ ssh: { ...draft().ssh, port: Number(v) || 22 } })}
+                  monospace
+                  class="w-24"
+                />
+              </View>
+              <View class="flex-row gap-3">
+                <Field
+                  label={t("connection.ssh_user")}
+                  value={draft().ssh.username}
+                  onChange={(username: string) => patch({ ssh: { ...draft().ssh, username } })}
+                  monospace
+                  class="flex-1"
+                />
+                <View class="w-40 gap-1">
+                  <Text class="text-xs font-medium text-foreground">
+                    {t("connection.ssh_auth_method")}
+                  </Text>
+                  <Select
+                    accessibilityLabel={t("connection.ssh_auth_method")}
+                    value={draft().ssh.authMethod}
+                    onChange={(v: string | null) =>
+                      patch({
+                        ssh: {
+                          ...draft().ssh,
+                          authMethod: (v ?? "password") as SshAuthMethod,
+                        },
+                      })
                     }
-                    placeholder="~/.ssh/id_ed25519"
-                    monospace
+                    options={[
+                      { value: "password", label: t("connection.ssh_auth_password") },
+                      { value: "privateKey", label: t("connection.ssh_auth_key") },
+                    ]}
                   />
-                </If>
-                <View class="flex-row items-end gap-3">
-                  <Field
-                    label={
-                      draft().ssh.authMethod === "privateKey"
-                        ? t("connection.ssh_passphrase")
-                        : t("connection.ssh_password")
-                    }
-                    value={sshSecret()}
-                    onChange={(v) => sshSecret.set(v)}
-                    masked
-                    class="flex-1"
-                  />
-                  <View class="pb-1.5">
-                    <Switch
-                      checked={draft().ssh.saveSecret}
-                      onChange={(saveSecret) =>
-                        patch({ ssh: { ...draft().ssh, saveSecret } })
-                      }
-                      label={t("connection.save_password")}
-                    />
-                  </View>
                 </View>
               </View>
-            </If>
-          </View>
-        </If>
-
-        {/* Advanced tab */}
-        <If when={tab() === "advanced"}>
-          <View class="gap-3 pt-1">
-            <View class="flex-row gap-3">
-              <Field
-                label={t("connection.connect_timeout")}
-                value={String(draft().connectTimeoutSecs)}
-                onChange={(v) => patch({ connectTimeoutSecs: Number(v) || 10 })}
-                monospace
-                class="flex-1"
-              />
-              <Field
-                label={t("connection.read_timeout")}
-                value={String(draft().readTimeoutSecs)}
-                onChange={(v) => patch({ readTimeoutSecs: Number(v) || 30 })}
-                monospace
-                class="flex-1"
-              />
+              {draft().ssh.authMethod === "privateKey" && (
+                <Field
+                  label={t("connection.ssh_key_path")}
+                  value={draft().ssh.privateKeyPath ?? ""}
+                  onChange={(v: string) =>
+                    patch({ ssh: { ...draft().ssh, privateKeyPath: v || null } })
+                  }
+                  placeholder="~/.ssh/id_ed25519"
+                  monospace
+                />
+              )}
+              <View class="flex-row items-end gap-3">
+                <Field
+                  label={
+                    draft().ssh.authMethod === "privateKey"
+                      ? t("connection.ssh_passphrase")
+                      : t("connection.ssh_password")
+                  }
+                  value={sshSecret()}
+                  onChange={(v: string) => sshSecret.set(v)}
+                  masked
+                  class="flex-1"
+                />
+                <View class="pb-1.5">
+                  <Switch
+                    checked={draft().ssh.saveSecret}
+                    onChange={(saveSecret: boolean) =>
+                      patch({ ssh: { ...draft().ssh, saveSecret } })
+                    }
+                    label={t("connection.save_password")}
+                  />
+                </View>
+              </View>
             </View>
+          )}
+        </FormCard>
+      )}
+
+      {/* Advanced tab */}
+      {tab() === "advanced" && (
+        <FormCard>
+          <View class="flex-row gap-3">
             <Field
-              label={t("connection.tab_notes")}
-              value={draft().notes ?? ""}
-              onChange={(v) => patch({ notes: v || null })}
-              placeholder={t("connection.notes_placeholder")}
-              multiline
+              label={t("connection.connect_timeout")}
+              value={String(draft().connectTimeoutSecs)}
+              onChange={(v: string) => patch({ connectTimeoutSecs: Number(v) || 10 })}
+              monospace
+              class="flex-1"
+            />
+            <Field
+              label={t("connection.read_timeout")}
+              value={String(draft().readTimeoutSecs)}
+              onChange={(v: string) => patch({ readTimeoutSecs: Number(v) || 30 })}
+              monospace
+              class="flex-1"
             />
           </View>
-        </If>
+          <Field
+            label={t("connection.tab_notes")}
+            value={draft().notes ?? ""}
+            onChange={(v: string) => patch({ notes: v || null })}
+            placeholder={t("connection.notes_placeholder")}
+            multiline
+          />
+        </FormCard>
+      )}
 
-        {/* Test result banner */}
-        <If when={testResult()}>
-          {(res) => (
-            <View class="flex-row items-center gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2">
-              <Badge label={res().ok ? "OK" : "ERR"} tone={res().ok ? "success" : "danger"} />
-              <Text class="flex-1 text-xs text-foreground">{res().message}</Text>
-            </View>
-          )}
-        </If>
+      {/* Test result & form error banners */}
+      {testResult() && (
+        <View
+          class="flex-row items-center gap-2 border border-border bg-card px-3 py-2"
+          style={{ borderRadius: 8, borderCurve: "continuous" }}
+        >
+          <Badge
+            label={testResult()!.ok ? "OK" : "ERR"}
+            tone={testResult()!.ok ? "success" : "danger"}
+          />
+          <Text class="flex-1 text-xs text-foreground">{testResult()!.message}</Text>
+        </View>
+      )}
 
-        <If when={formError()}>
-          {(err) => (
-            <View class="flex-row items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
-              <Icon name="alert-triangle" size={14} tone="destructive" />
-              <Text class="flex-1 text-xs text-destructive">{err()}</Text>
-            </View>
-          )}
-        </If>
+      {formError() && (
+        <View
+          class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
+          style={{ borderRadius: 8, borderCurve: "continuous" }}
+        >
+          <Icon name="alert-triangle" size={14} tone="destructive" />
+          <Text class="flex-1 text-xs text-destructive">{formError()}</Text>
+        </View>
+      )}
+    </View>
+  );
+
+  const ActionFooter = () => (
+    <View class="flex-1 flex-row items-center justify-between">
+      <Button
+        variant="outline"
+        size="sm"
+        busy={testing()}
+        label={testing() ? t("connection.testing") : t("connection.test_connection")}
+        onPress={() => void handleTest()}
+      />
+      <View class="flex-row items-center gap-2">
+        <Button variant="outline" size="sm" label={t("common.cancel")} onPress={closeConnectionDialog} />
+        <Button variant="primary" size="sm" label={t("common.save")} onPress={() => void handleSave()} />
       </View>
+    </View>
+  );
+
+  const ConnectionWindowBody = () => {
+    const isMac = platform.os === "macos";
+    return (
+      <View testID="connection-dialog" class="flex-1 bg-background">
+        {/* Draggable macOS title bar auto-reserving traffic-light inset */}
+        <TitleBar
+          class={`h-[44px] shrink-0 flex-row items-center justify-between border-b border-hairline pr-3 ${
+            isMac ? "bg-sidebar/80" : "bg-sidebar"
+          }`}
+        >
+          <View class="flex-row items-center gap-2 pl-2">
+            <Icon name="database" size={14} tone="primary" />
+            <Text class="text-[13px] font-semibold text-foreground">{windowTitle()}</Text>
+          </View>
+        </TitleBar>
+
+        <Scroll class="flex-1" contentClass="p-5">
+          <FormBody />
+        </Scroll>
+
+        <View class="shrink-0 flex-row items-center border-t border-hairline bg-sidebar/70 px-5 py-3">
+          <ActionFooter />
+        </View>
+      </View>
+    );
+  };
+
+  if (desktopAvailable) {
+    const isMac = platform.os === "macos";
+    return (
+      <Window
+        id="connection-editor"
+        kind="normal"
+        parent="main"
+        open={connectionDialogState().open}
+        onOpenChange={({ open }) => {
+          if (!open) closeConnectionDialog();
+        }}
+        title={windowTitle()}
+        defaultSize={{ width: 680, height: 590 }}
+        minSize={{ width: 580, height: 500 }}
+        defaultPosition="parentCenter"
+        titleBar={
+          isMac
+            ? { style: "hidden", height: 44, controlsOffset: { x: 16, y: 15 } }
+            : { style: "default" }
+        }
+        backdrop={isMac ? "sidebar" : "none"}
+        closeOnEscape
+      >
+        <ConnectionWindowBody />
+      </Window>
+    );
+  }
+
+  return (
+    <ModalDialog
+      testID="connection-dialog"
+      open={connectionDialogState().open}
+      onClose={closeConnectionDialog}
+      title={windowTitle()}
+      size="lg"
+      footer={<ActionFooter />}
+    >
+      <FormBody />
     </ModalDialog>
   );
 }
@@ -583,20 +709,91 @@ export function PasswordPromptDialog() {
         <Field
           label={t("connection.password")}
           value={pwd()}
-          onChange={(v) => pwd.set(v)}
+          onChange={(v: string) => pwd.set(v)}
           masked
         />
-        <If when={Boolean(passwordPrompt()?.needsSshSecret)}>
+        {Boolean(passwordPrompt()?.needsSshSecret) && (
           <Field
             label={t("connection.ssh_password")}
             value={ssh()}
-            onChange={(v) => ssh.set(v)}
+            onChange={(v: string) => ssh.set(v)}
             masked
           />
-        </If>
-        <If when={passwordPrompt()?.error}>
-          {(err) => <Text class="text-xs text-destructive">{err()}</Text>}
-        </If>
+        )}
+        {passwordPrompt()?.error && (
+          <Text class="text-xs text-destructive">{passwordPrompt()!.error}</Text>
+        )}
+      </View>
+    </ModalDialog>
+  );
+}
+
+/** Single-prompt dialog to unlock the master-password encrypted credential vault once per session. */
+export function MasterUnlockDialog() {
+  const masterPwd = signal("");
+  const busy = signal(false);
+
+  const submit = () => {
+    const prompt = masterUnlockPrompt();
+    if (!prompt) return;
+    busy.set(true);
+    try {
+      nativeApi.unlockVault(masterPwd());
+      refreshVaultStatus();
+      const cb = prompt.onUnlocked;
+      masterPwd.set("");
+      masterUnlockPrompt.set(null);
+      cb?.();
+    } catch (err) {
+      masterUnlockPrompt.update((p) =>
+        p ? { ...p, error: err instanceof Error ? err.message : String(err) } : null,
+      );
+    } finally {
+      busy.set(false);
+    }
+  };
+
+  return (
+    <ModalDialog
+      open={masterUnlockPrompt() !== null}
+      onClose={() => {
+        masterUnlockPrompt.set(null);
+        masterPwd.set("");
+      }}
+      title={t("security.unlock_title")}
+      description={t("security.unlock_prompt")}
+      size="sm"
+      footer={
+        <View class="flex-row items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            label={t("common.cancel")}
+            onPress={() => {
+              masterUnlockPrompt.set(null);
+              masterPwd.set("");
+            }}
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            busy={busy()}
+            label={t("security.unlock_cta")}
+            onPress={submit}
+          />
+        </View>
+      }
+    >
+      <View class="gap-3">
+        <Field
+          label={t("security.current_password")}
+          value={masterPwd()}
+          onChange={(v: string) => masterPwd.set(v)}
+          masked
+        />
+        {masterUnlockPrompt()?.error && (
+          <Text class="text-xs text-destructive">{masterUnlockPrompt()!.error}</Text>
+        )}
       </View>
     </ModalDialog>
   );
