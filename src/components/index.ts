@@ -39,4 +39,10 @@ export { NavTree, type NavTreeProps } from "./Tree";
 export { CodeEditor, type CodeEditorProps } from "./CodeEditor";
 export { DockWorkspace, type DockWorkspaceProps } from "./DockWorkspace";
 export { CommandDialog, type CommandDialogProps } from "./CommandDialog";
+export {
+  DataGrid,
+  type CopyFormat,
+  type DataGridProps,
+  type StagedRowVisuals,
+} from "./DataGrid";
 export { TitleBar as WindowTitleBar, Toolbar, ToolbarGroup, ToolbarSeparator, MenuBar } from "nsh/base";

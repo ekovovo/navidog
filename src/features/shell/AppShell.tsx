@@ -44,6 +44,7 @@ import { InspectorPanel } from "../inspector/InspectorPanel";
 import { NavigatorTree } from "../navigator/NavigatorTree";
 import { ObjectListView } from "../objects/ObjectListView";
 import { SettingsDialog } from "../settings/SettingsDialog";
+import { TableViewer } from "../table-viewer/TableViewer";
 import { loadConnectionStore } from "../../stores/connections";
 
 export interface AppShellSlots {
@@ -305,6 +306,7 @@ export function AppShell(props: AppShellSlots) {
           if (!tab) return <WelcomeSurface />;
           if (props.renderTabContent) return props.renderTabContent(tab);
           if (tab.kind === "objects") return <ObjectListView tab={tab} />;
+          if (tab.kind === "table") return <TableViewer tab={tab} />;
           return (
             <View class="flex-1 items-center justify-center bg-background">
               <Text class="text-xs text-muted-foreground">{tab.title}</Text>
