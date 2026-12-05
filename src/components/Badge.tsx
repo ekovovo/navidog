@@ -93,7 +93,7 @@ export function EmptyState(props: EmptyStateProps) {
           )}
         </If>
       </View>
-      <If when={props.action}>{(action) => <View class="mt-1">{action()}</View>}</If>
+      {"action" in props && <View class="mt-1">{props.action}</View>}
     </View>
   );
 }

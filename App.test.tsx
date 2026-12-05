@@ -122,3 +122,40 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   await app.press("label:Close Tab");
   await app.waitUntil(() => app.layout("id:query-workbench") === null);
 });
+
+test("closes restored disconnected tab from EmptyState action button", async () => {
+  const restoredTabId = "table:missing-conn:main:orders";
+  const persistedWorkspace = JSON.stringify({
+    layout: {
+      center: {
+        type: "tabs",
+        id: 2,
+        panels: ["__objects__", restoredTabId],
+        activeIndex: 1,
+      },
+    },
+    tabs: {
+      [restoredTabId]: {
+        id: restoredTabId,
+        kind: "table",
+        title: "orders",
+        connectionId: "missing-conn",
+        database: "main",
+        objectName: "orders",
+      },
+    },
+    activeTabId: restoredTabId,
+  });
+
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    storage: { "navidog.workspace.v1": persistedWorkspace },
+  });
+
+  await app.waitFor("Connection not found");
+  await app.press("id:disconnected-tab-close");
+  await app.waitFor("Welcome to Navidog");
+  assert(!app.texts().includes("orders"), "expected disconnected orders tab to be closed");
+});

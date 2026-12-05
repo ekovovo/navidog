@@ -168,6 +168,7 @@ export function clearRowDetailForTab(tabId: string): void {
 }
 export const passwordPrompt = signal<PasswordPromptState | null>(null);
 export const connectionError = signal<string | null>(null);
+export const connectionErrorById = signal<Record<string, string>>({});
 
 export const vaultStatus = signal<VaultStatus>({
   mode: "machine",
@@ -402,6 +403,12 @@ export async function connectToConnection(
 
   connectingIds.update((m) => ({ ...m, [id]: true }));
   connectionError.set(null);
+  connectionErrorById.update((m) => {
+    if (!(id in m)) return m;
+    const copy = { ...m };
+    delete copy[id];
+    return copy;
+  });
   try {
     const status = await nativeApi.connect(id, dbPassword ?? null, sshSecret ?? null);
     connectedStatus.update((m) => ({ ...m, [id]: status }));
@@ -418,6 +425,7 @@ export async function connectToConnection(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     connectionError.set(msg);
+    connectionErrorById.update((m) => ({ ...m, [id]: msg }));
     if (passwordPrompt()?.connectionId === id) {
       passwordPrompt.update((p) => (p ? { ...p, error: msg } : null));
     }

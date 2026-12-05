@@ -78,6 +78,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libglib2.0-dev libdbus-1-dev pkg-config
 
+      - name: Install macOS DMG tooling
+        if: runner.os == 'macOS'
+        run: brew install create-dmg
+
       - name: Install nsh CLI (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -103,11 +107,28 @@ jobs:
             --build "${{ needs.prepare.outputs.build_num }}" \
             -o dist
 
+      - name: Create macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          DMG_PATH="dist/Navidog-${{ needs.prepare.outputs.version }}-${{ matrix.label }}.dmg"
+          create-dmg \
+            --volname "Navidog Installer" \
+            --window-pos 200 120 \
+            --window-size 800 400 \
+            --icon-size 100 \
+            --icon "Navidog.app" 200 190 \
+            --hide-extension "Navidog.app" \
+            --app-drop-link 600 185 \
+            "$DMG_PATH" \
+            "dist/Navidog.app"
+
       - name: Upload nightly artifact
         uses: actions/upload-artifact@v4
         with:
           name: nightly-${{ matrix.label }}
           path: |
+            dist/Navidog-*.dmg
             dist/Navidog-*.tar.gz
             dist/Navidog-*.zip
             dist/Navidog-setup.exe
@@ -177,7 +198,7 @@ jobs:
         run: |
           gh release delete nightly --yes --cleanup-tag || true
           shopt -s nullglob
-          FILES=(artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip artifacts/Navidog-setup.exe manifest/*)
+          FILES=(artifacts/Navidog-*.dmg artifacts/Navidog-*.tar.gz artifacts/Navidog-*.zip artifacts/Navidog-setup.exe manifest/*)
           gh release create nightly "${FILES[@]}" \
             --prerelease \
             --target "${GITHUB_SHA}" \

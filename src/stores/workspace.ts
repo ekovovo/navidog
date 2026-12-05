@@ -289,6 +289,10 @@ function removePanelFromCenter(node: DockNode, panelId: string): DockNode {
     (child) => child.type !== "tabs" || child.panels.length > 0,
   );
   const children = nonEmpty.length > 0 ? nonEmpty : updatedChildren.slice(0, 1);
+  if (children.length !== node.children.length) {
+    const { sizes: _staleSizes, ...rest } = node;
+    return { ...rest, children };
+  }
   return {
     ...node,
     children,

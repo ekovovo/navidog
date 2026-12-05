@@ -61,13 +61,11 @@ export function ModalDialog(props: ModalDialogProps) {
 
         <View class="flex-1 p-4">{props.children}</View>
 
-        <If when={props.footer}>
-          {(footer) => (
-            <View class="flex-row items-center justify-end gap-2 border-t border-hairline bg-surface-subtle/60 px-4 py-2.5">
-              {footer()}
-            </View>
-          )}
-        </If>
+        {"footer" in props && (
+          <View class="flex-row items-center justify-end gap-2 border-t border-hairline bg-surface-subtle/60 px-4 py-2.5">
+            {props.footer}
+          </View>
+        )}
       </View>
     </BaseDialog>
   );

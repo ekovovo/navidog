@@ -17,6 +17,7 @@ import {
   activeDatabase,
   connectedStatus,
   connectingIds,
+  connectionErrorById,
   connections,
   connectToConnection,
   loadConnectionStore,
@@ -110,64 +111,82 @@ function ConnectedTabGate(props: { tab: WorkspaceTab; children: JSX.Element }) {
   const conn = () => connections().find((c) => c.id === props.tab.connectionId);
   const isConnected = () => Boolean(conn() && connectedStatus()[conn()!.id]);
   const isConnecting = () => Boolean(conn() && connectingIds()[conn()!.id]);
+  const connError = () => connectionErrorById()[props.tab.connectionId];
   const targetLabel = () => props.tab.objectName ?? props.tab.title;
 
   return (
-    <If
-      when={isConnected()}
-      else={
-        <If
-          when={conn()}
-          else={
-            <EmptyState
-              showMark
-              title={t("shell.tab_connection_missing_title")}
-              description={t("shell.tab_connection_missing_desc", { target: targetLabel() })}
-              action={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  label={t("menu.close_tab")}
-                  onPress={() => closeWorkspaceTab(props.tab.id)}
-                />
-              }
-            />
-          }
-        >
-          {(c) => (
-            <EmptyState
-              showMark
-              title={t("shell.tab_disconnected_title")}
-              description={t("shell.tab_disconnected_desc", {
-                connection: c().name,
-                target: targetLabel(),
-              })}
-              action={
-                <View class="flex-row items-center gap-2">
+    <View class="flex-1 bg-background">
+      <If
+        when={isConnected()}
+        else={
+          <If
+            when={conn()}
+            else={
+              <EmptyState
+                showMark
+                title={t("shell.tab_connection_missing_title")}
+                description={t("shell.tab_connection_missing_desc", { target: targetLabel() })}
+                action={
                   <Button
-                    size="sm"
-                    variant="primary"
-                    icon="link"
-                    busy={isConnecting()}
-                    disabled={isConnecting()}
-                    label={isConnecting() ? t("app.connecting") : t("shell.tab_connect_cta")}
-                    onPress={() => void connectToConnection(c().id)}
-                  />
-                  <Button
+                    testID="disconnected-tab-close"
                     size="sm"
                     variant="outline"
                     label={t("menu.close_tab")}
                     onPress={() => closeWorkspaceTab(props.tab.id)}
                   />
-                </View>
-              }
-            />
-          )}
-        </If>
-      }
-    >
-      {props.children}
-    </If>
+                }
+              />
+            }
+          >
+            {(c) => (
+              <EmptyState
+                showMark
+                title={t("shell.tab_disconnected_title")}
+                description={t("shell.tab_disconnected_desc", {
+                  connection: c().name,
+                  target: targetLabel(),
+                })}
+                action={
+                  <View class="items-center gap-2">
+                    <View class="flex-row items-center gap-2">
+                      <Button
+                        testID="disconnected-tab-connect"
+                        size="sm"
+                        variant="primary"
+                        icon="link"
+                        busy={isConnecting()}
+                        disabled={isConnecting()}
+                        label={isConnecting() ? t("app.connecting") : t("shell.tab_connect_cta")}
+                        onPress={() => void connectToConnection(props.tab.connectionId)}
+                      />
+                      <Button
+                        testID="disconnected-tab-close"
+                        size="sm"
+                        variant="outline"
+                        label={t("menu.close_tab")}
+                        onPress={() => closeWorkspaceTab(props.tab.id)}
+                      />
+                    </View>
+                    <If when={connError()}>
+                      {(err) => (
+                        <Text
+                          testID="disconnected-tab-error"
+                          class="max-w-sm text-center text-xs text-destructive"
+                        >
+                          {err()}
+                        </Text>
+                      )}
+                    </If>
+                  </View>
+                }
+              />
+            )}
+          </If>
+        }
+      >
+        {props.children}
+      </If>
+    </View>
   );
 }
 
