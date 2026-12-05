@@ -37,7 +37,7 @@ export interface TableBottomBarProps {
 /** Navicat-style bottom action bar: row CRUD, apply/discard, live SQL preview, and pagination. */
 export function TableBottomBar(props: TableBottomBarProps) {
   return (
-    <View class="flex-row items-center justify-between gap-2 border-t border-hairline bg-surface-subtle/90 px-2.5 py-1">
+    <View class="h-10 flex-row items-center justify-between gap-2 border-t border-hairline bg-surface-subtle/90 px-2.5">
       {/* Left: Row actions (+, -, apply ✓, discard ✕, preview SQL, reload ↻) */}
       <View class="flex-row items-center gap-0.5">
         <If when={!props.isView}>

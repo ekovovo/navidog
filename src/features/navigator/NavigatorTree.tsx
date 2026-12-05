@@ -280,8 +280,8 @@ export function NavigatorTree() {
         </View>
       </If>
 
-      {/* Navicat-style bottom search & refresh bar */}
-      <View class="flex-row items-center gap-1 border-t border-hairline bg-transparent px-2 py-1.5">
+      {/* Navicat-style bottom search & refresh bar (exact h-10 alignment with TableBottomBar) */}
+      <View class="h-10 flex-row items-center gap-1 border-t border-hairline bg-transparent px-2">
         <SearchInput
           value={filter()}
           onChange={(v) => filter.set(v)}
