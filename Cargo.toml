@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/navidog-core",
+  "crates/navidog-db",
+  "crates/navidog-sqlite",
+  "crates/navidog-mysql",
+  "crates/navidog-postgres",
+  "crates/navidog-sql",
+  "crates/navidog-schema",
   "ext/navidog-native",
 ]
 
@@ -8,7 +15,6 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/xhofe/navidog"
 
 [workspace.dependencies]
 nsh-core = "0.8.1"
@@ -19,6 +25,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 url = "2"
-log = "0.4"

@@ -1,0 +1,17 @@
+[package]
+name = "navidog-postgres"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1"
+native-tls = "0.2"
+navidog-core = { path = "../navidog-core" }
+navidog-db = { path = "../navidog-db" }
+navidog-sql = { path = "../navidog-sql" }
+postgres-native-tls = "0.5"
+serde_json.workspace = true
+tokio.workspace = true
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }

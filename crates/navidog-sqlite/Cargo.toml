@@ -1,0 +1,17 @@
+[package]
+name = "navidog-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1"
+navidog-core = { path = "../navidog-core" }
+navidog-db = { path = "../navidog-db" }
+navidog-sql = { path = "../navidog-sql" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

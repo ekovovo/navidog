@@ -1,0 +1,9 @@
+[package]
+name = "navidog-sql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+navidog-core = { path = "../navidog-core" }
+serde.workspace = true
