@@ -38,7 +38,7 @@ export function Badge(props: BadgeProps) {
   const tone = () => props.tone ?? "neutral";
   return (
     <View
-      class={`self-start rounded-full px-1.5 py-0.5 ${BADGE_BG_CLASSES[tone()]} ${props.class ?? ""}`}
+      class={`rounded-full px-1.5 py-0.5 ${BADGE_BG_CLASSES[tone()]} ${props.class ?? ""}`}
     >
       <Text class={`truncate text-[10px] font-medium ${BADGE_TEXT_CLASSES[tone()]}`}>
         {props.label}
