@@ -11,6 +11,7 @@ import {
   openSettings,
   openWorkspaceTab,
   quickOpenOpen,
+  tabsById,
   toggleInspector,
   toggleSidebar,
 } from "../stores/workspace";
@@ -55,6 +56,17 @@ export function registerGlobalActionHandlers(handlers: GlobalActionHandlers): vo
   activeHandlers = { ...activeHandlers, ...handlers };
 }
 
+/** Command+R: refresh the active table browser, otherwise run the active query. */
+function triggerPrimaryAction(): void {
+  const id = activeTabId();
+  const tab = id ? tabsById()[id] : undefined;
+  if (tab?.kind === "table") {
+    activeHandlers.onRefresh?.();
+    return;
+  }
+  activeHandlers.onRunQuery?.();
+}
+
 export function triggerNewQuery(): void {
   if (activeHandlers.onNewQuery) {
     activeHandlers.onNewQuery();
@@ -86,7 +98,7 @@ export function bindGlobalShortcuts(): () => void {
       },
       [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
       [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
-      [SHORTCUTS.runQuery]: () => activeHandlers.onRunQuery?.(),
+      [SHORTCUTS.runQuery]: () => triggerPrimaryAction(),
       [SHORTCUTS.runQueryAlt]: () => activeHandlers.onRunQuery?.(),
       [SHORTCUTS.runAll]: () => activeHandlers.onRunAll?.(),
       [SHORTCUTS.saveOrApply]: () => activeHandlers.onSaveOrApply?.(),
@@ -99,6 +111,8 @@ export function bindGlobalShortcuts(): () => void {
 export function bindDesktopMenu(): void {
   if (!desktopAvailable) return;
   effect(() => {
+    const id = activeTabId();
+    const onTable = id ? tabsById()[id]?.kind === "table" : false;
     Menu.setApplicationMenu([
       {
         label: t("app.name"),
@@ -196,9 +210,9 @@ export function bindDesktopMenu(): void {
         label: t("menu.query"),
         submenu: [
           {
-            label: t("menu.run_query"),
+            label: onTable ? t("menu.refresh") : t("menu.run_query"),
             shortcut: SHORTCUTS.runQuery,
-            onSelect: () => activeHandlers.onRunQuery?.(),
+            onSelect: () => triggerPrimaryAction(),
           },
           {
             label: t("menu.run_all"),
