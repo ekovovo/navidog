@@ -1,6 +1,6 @@
 import { Text, View, signal } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Button, Field, Icon } from "../../components";
+import { Badge, Button, ErrorBanner, Field, Icon } from "../../components";
 import { nativeApi } from "../../lib/native";
 import { refreshVaultStatus, vaultStatus } from "../../stores/connections";
 import { SettingsGroup, SettingsItem } from "./SettingsShared";
@@ -194,13 +194,7 @@ export function SecuritySettingsTab() {
       )}
 
       {securityError() && (
-        <View
-          class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
-          style={{ borderRadius: 8, borderCurve: "continuous" }}
-        >
-          <Icon name="alert-triangle" size={14} tone="destructive" />
-          <Text class="flex-1 text-xs text-destructive">{securityError()}</Text>
-        </View>
+        <ErrorBanner message={securityError()!} variant="box" />
       )}
 
       {securityNotice() && (

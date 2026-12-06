@@ -214,7 +214,16 @@ export function showNavigatorContextMenu(
     showContextMenu(
       [
         { label: t("app.objects_tab"), onSelect: () => openObjectListTab(cid, db, sc, "table") },
-        { label: t("menu.new_query"), onSelect: () => openQueryTabForConnection(cid, db) },
+        {
+          label: t("menu.new_query"),
+          onSelect: () =>
+            openQueryTabForConnection(
+              cid,
+              db,
+              undefined,
+              cfg?.dialect === "postgres" ? sc : undefined,
+            ),
+        },
         {
           label: t("navigator.action_new_table"),
           onSelect: () => openDesignerTab(cid, "table", null, db, sc),

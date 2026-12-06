@@ -1,10 +1,12 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
+  AppTooltip,
   Badge,
   Button,
   ConfirmDialog,
   EmptyState,
+  ErrorBanner,
   Field,
   Icon,
   LoadingOverlay,
@@ -330,9 +332,7 @@ export function ObjectListView(props: ObjectListViewProps) {
 
       <If when={errorMsg()}>
         {(err) => (
-          <View class="border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-            <Text class="text-xs text-destructive">{err()}</Text>
-          </View>
+          <ErrorBanner message={err()} onDismiss={() => errorMsg.set(null)} />
         )}
       </If>
 
@@ -393,13 +393,16 @@ export function ObjectListView(props: ObjectListViewProps) {
                   }}
                   onContextMenu={(e) => openRowContextMenu(obj(), e.pagePosition)}
                 >
-                  <View class="flex-1 flex-row items-center gap-2">
+                  <View
+                    class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden pr-2"
+                    tooltip={<AppTooltip text={obj().name} />}
+                  >
                     <Icon
                       name={obj().kind === "view" ? "eye" : "table"}
                       size={13}
                       tone={isSelected() ? "primary" : "muted-foreground"}
                     />
-                    <Text class="text-[12.5px] font-medium text-foreground">
+                    <Text class="flex-1 truncate text-[12.5px] font-medium text-foreground">
                       {obj().name}
                     </Text>
                   </View>
@@ -409,14 +412,22 @@ export function ObjectListView(props: ObjectListViewProps) {
                   <Text class="w-24 text-right font-mono text-xs text-muted-foreground">
                     {formatBytes(obj().dataLength)}
                   </Text>
-                  <View class="w-28 pl-3">
+                  <View
+                    class="w-28 flex-row items-center overflow-hidden pl-3 pr-2"
+                    tooltip={obj().engine ? <AppTooltip text={obj().engine!} /> : undefined}
+                  >
                     <If when={obj().engine}>
                       {(eng) => <Badge label={eng()} tone="neutral" />}
                     </If>
                   </View>
-                  <Text class="w-48 truncate text-xs text-muted-foreground">
-                    {obj().comment ?? ""}
-                  </Text>
+                  <View
+                    class="w-48 overflow-hidden"
+                    tooltip={obj().comment?.trim() ? <AppTooltip text={obj().comment!.trim()} /> : undefined}
+                  >
+                    <Text class="truncate text-xs text-muted-foreground">
+                      {obj().comment ?? ""}
+                    </Text>
+                  </View>
                 </View>
               );
             }}

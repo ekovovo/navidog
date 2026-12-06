@@ -782,8 +782,18 @@ export function openQueryTabForConnection(
 ): void {
   const cid = connectionId || activeConnectionId() || connections()[0]?.id || "";
   const conn = getConnectionById(cid);
-  const db = database ?? activeDatabase() ?? conn?.database ?? undefined;
-  const sc = schema ?? activeSchema() ?? undefined;
+  const sameActiveConn = cid !== "" && cid === activeConnectionId();
+  const db =
+    database ??
+    (sameActiveConn ? activeDatabase() : null) ??
+    conn?.database ??
+    (conn?.dialect === "sqlite" ? "main" : undefined);
+  // Only PostgreSQL has an independent schema namespace; never inherit a stale
+  // PostgreSQL schema (e.g. "public") into SQLite/MySQL/MariaDB query tabs.
+  const sc =
+    conn?.dialect === "postgres"
+      ? (schema ?? (sameActiveConn ? activeSchema() : null) ?? undefined)
+      : undefined;
   openWorkspaceTab({
     id: `query:${Date.now()}`,
     kind: "query",

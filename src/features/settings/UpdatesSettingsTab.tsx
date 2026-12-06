@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, Select, Switch } from "../../components";
+import { Button, CopyErrorButton, Select, Switch } from "../../components";
 import { settings, updateSettings, type UpdateChannel } from "../../stores/settings";
 import {
   applyUpdateOnQuit,
@@ -69,7 +69,11 @@ export function UpdatesSettingsTab() {
           style={{ borderRadius: 10, borderCurve: "continuous" }}
         >
           <View class="min-w-0 flex-1 gap-0.5">
-            <Text class="text-xs font-medium text-foreground">
+            <Text
+              class={`text-xs font-medium ${
+                upd().kind === "error" ? "text-destructive" : "text-foreground"
+              }`}
+            >
               {(() => {
                 const s = upd();
                 switch (s.kind) {
@@ -91,6 +95,13 @@ export function UpdatesSettingsTab() {
               })()}
             </Text>
           </View>
+          {upd().kind === "error" && (
+            <CopyErrorButton
+              text={t("settings.update_failed", {
+                error: (upd() as { kind: "error"; message: string }).message,
+              })}
+            />
+          )}
           {upd().kind === "available" && (
             <Button
               variant="primary"

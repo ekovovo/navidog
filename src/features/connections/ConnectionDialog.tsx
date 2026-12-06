@@ -5,6 +5,8 @@ import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
+  CopyErrorButton,
+  ErrorBanner,
   Icon,
   ModalDialog,
   Tabs,
@@ -265,17 +267,14 @@ export function ConnectionDialog() {
                 tone={testResult()!.ok ? "success" : "danger"}
               />
               <Text class="flex-1 text-xs text-foreground">{testResult()!.message}</Text>
+              <If when={!testResult()!.ok}>
+                <CopyErrorButton text={testResult()!.message} />
+              </If>
             </View>
           )}
 
           {formError() && (
-            <View
-              class="flex-row items-center gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2"
-              style={{ borderRadius: 8, borderCurve: "continuous" }}
-            >
-              <Icon name="alert-triangle" size={14} tone="destructive" />
-              <Text class="flex-1 text-xs text-destructive">{formError()}</Text>
-            </View>
+            <ErrorBanner message={formError()!} variant="box" />
           )}
         </>
       </If>

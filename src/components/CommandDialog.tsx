@@ -2,6 +2,7 @@ import { Text, View } from "nsh";
 import { Command as BaseCommand, Dialog as BaseDialog, type CommandItem } from "nsh/base";
 import { shortcutLabel } from "../lib/shortcuts";
 import { Icon } from "./Icon";
+import { AppTooltip } from "./Overlay";
 
 export interface CommandDialogProps {
   open: boolean;
@@ -62,7 +63,10 @@ export function CommandDialog(props: CommandDialogProps) {
           itemClass="group h-8 flex-row items-center justify-between rounded-[7px] px-2.5 transition-colors duration-120 hover:bg-accent focus:bg-accent disabled:opacity-40"
           separatorClass="my-1 h-px bg-border/60"
           renderItem={(entry) => (
-            <View class="w-full flex-1 flex-row items-center justify-between gap-2">
+            <View
+              class="w-full flex-1 flex-row items-center justify-between gap-2"
+              tooltip={entry.label ? <AppTooltip text={entry.label} /> : undefined}
+            >
               <Text class="flex-1 truncate text-[13px] text-popover-foreground">
                 {entry.label}
               </Text>

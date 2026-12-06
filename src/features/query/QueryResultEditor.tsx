@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   DataGrid,
+  ErrorBanner,
   IconButton,
   ModalDialog,
   Separator,
@@ -64,7 +65,10 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
   });
 
   const editableTable = () => props.result.editableTable ?? null;
-  const effectiveSchema = () => props.result.editableSchema ?? props.schema ?? null;
+  const effectiveSchema = () =>
+    props.result.editableSchema ?? (props.dialect === "postgres" ? props.schema : null) ?? null;
+  const previewSchema = () =>
+    effectiveSchema() ?? (props.dialect === "postgres" ? null : props.database) ?? null;
   const canEdit = () =>
     Boolean(editableTable() && props.connectionId && props.result.datasetId != null);
 
@@ -110,7 +114,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     const dsId = props.result.datasetId;
     if (!table || dsId == null || pendingChangeCount() === 0) return;
     try {
-      const stmts = nativeApi.previewDatasetChanges(dsId, props.dialect, effectiveSchema(), table);
+      const stmts = nativeApi.previewDatasetChanges(dsId, props.dialect, previewSchema(), table);
       if (stmts.length === 0) return;
       previewSqlLines.set(stmts);
       previewOpen.set(true);
@@ -150,15 +154,12 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     <View class="flex-1 bg-background">
       <If when={errorMsg()}>
         {(err) => (
-          <View class="flex-row items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-1">
-            <Text class="flex-1 font-mono text-[11px] text-destructive">{err()}</Text>
-            <IconButton
-              icon="x"
-              size="xs"
-              accessibilityLabel={t("common.close")}
-              onPress={() => errorMsg.set(null)}
-            />
-          </View>
+          <ErrorBanner
+            message={err()}
+            mono
+            class="py-1"
+            onDismiss={() => errorMsg.set(null)}
+          />
         )}
       </If>
 

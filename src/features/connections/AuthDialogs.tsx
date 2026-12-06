@@ -1,7 +1,7 @@
 import { Text, View, signal } from "nsh";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { Button, Field, ModalDialog } from "../../components";
+import { Button, ErrorBanner, Field, ModalDialog } from "../../components";
 import { nativeApi } from "../../lib/native";
 import {
   connectToConnection,
@@ -70,7 +70,7 @@ export function PasswordPromptDialog() {
         />
       )}
       {passwordPrompt()?.error && (
-        <Text class="text-xs text-destructive">{passwordPrompt()!.error}</Text>
+        <ErrorBanner message={passwordPrompt()!.error!} variant="inline" />
       )}
     </View>
   );
@@ -178,7 +178,7 @@ export function MasterUnlockDialog() {
         masked
       />
       {masterUnlockPrompt()?.error && (
-        <Text class="text-xs text-destructive">{masterUnlockPrompt()!.error}</Text>
+        <ErrorBanner message={masterUnlockPrompt()!.error!} variant="inline" />
       )}
     </View>
   );

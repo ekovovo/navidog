@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   CodeEditor,
+  ErrorBanner,
   Field,
   Icon,
   LoadingIndicator,
@@ -75,9 +76,18 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const initialConnId =
     props.tab.connectionId || activeConnectionId() || connections()[0]?.id || "";
+  const initialConn = connections().find((c) => c.id === initialConnId);
   const selectedConnId = signal(initialConnId);
   const selectedDatabase = signal(
-    props.tab.database ?? activeDatabase() ?? "",
+    props.tab.database ??
+      (initialConnId === activeConnectionId() ? activeDatabase() : null) ??
+      initialConn?.database ??
+      (initialConn?.dialect === "sqlite" ? "main" : ""),
+  );
+  const selectedSchema = signal(
+    initialConn?.dialect === "postgres"
+      ? (props.tab.schema ?? (initialConnId === activeConnectionId() ? activeSchema() : null) ?? "")
+      : "",
   );
   const sql = signal(props.tab.initialSql ?? "");
   const autoCommit = signal(settings().autoCommit);
@@ -130,6 +140,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const currentConn = () => connections().find((c) => c.id === selectedConnId());
   const currentDialect = (): Dialect => currentConn()?.dialect ?? "sqlite";
+  const effectiveQuerySchema = (): string | null => {
+    if (currentDialect() !== "postgres") return null;
+    const sc = selectedSchema().trim();
+    if (sc) return sc;
+    return selectedConnId() === activeConnectionId() ? activeSchema() : null;
+  };
 
   const availableDatabases = () => {
     const connId = selectedConnId();
@@ -153,7 +169,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   effect(() => {
     const connId = selectedConnId();
     const db = selectedDatabase() || currentConn()?.database || null;
-    const schema = props.tab.schema ?? activeSchema() ?? null;
+    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : db;
     if (!connId || !connectedStatus()[connId]) return;
 
     const tableSummaries = objectsByScope()[scopeKey(connId, db, schema, "table")] ?? [];
@@ -225,8 +241,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     if (!text || closed) return;
 
     const runDb = selectedDatabase() || currentConn()?.database || null;
-    const runSchema = props.tab.schema ?? activeSchema() ?? null;
     const runDialect = currentDialect();
+    const runSchema = runDialect === "postgres" ? effectiveQuerySchema() : null;
 
     const myToken = ++cancelToken;
     running.set(true);
@@ -371,7 +387,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
     const connId = selectedConnId() || "_local";
     const db = selectedDatabase() || currentConn()?.database || "default";
-    const sc = props.tab.schema ?? activeSchema() ?? null;
+    const sc = effectiveQuerySchema();
     const schemaArg = sc && sc !== db ? sc : null;
     try {
       const content = sql();
@@ -502,15 +518,26 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             placeholder={t("app.no_connection")}
             class="max-w-[155px]"
             onChange={(v) => {
-              selectedConnId.set(v ?? "");
-              const found = connections().find((c) => c.id === v);
-              const nextDb = found?.database ?? "";
+              const nextCid = v ?? "";
+              selectedConnId.set(nextCid);
+              const found = connections().find((c) => c.id === nextCid);
+              const nextDb =
+                found?.database ??
+                (found?.dialect === "sqlite"
+                  ? "main"
+                  : (databasesByConn()[nextCid]?.[0]?.name ?? ""));
+              const nextSchema =
+                found?.dialect === "postgres"
+                  ? (nextCid === activeConnectionId() ? (activeSchema() ?? "public") : "public")
+                  : "";
               selectedDatabase.set(nextDb);
+              selectedSchema.set(nextSchema);
               if (!savedName()) {
                 updateWorkspaceTab(props.tab.id, {
                   title: formatNewQueryTabTitle(found?.name, nextDb || null),
-                  connectionId: v ?? "",
+                  connectionId: nextCid,
                   database: nextDb || undefined,
+                  schema: nextSchema || undefined,
                 });
               }
             }}
@@ -525,10 +552,14 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               onChange={(v) => {
                 const nextDb = v ?? "";
                 selectedDatabase.set(nextDb);
+                if (currentDialect() !== "postgres") {
+                  selectedSchema.set("");
+                }
                 if (!savedName()) {
                   updateWorkspaceTab(props.tab.id, {
                     title: formatNewQueryTabTitle(currentConn()?.name, nextDb || null),
                     database: nextDb || undefined,
+                    schema: currentDialect() === "postgres" ? (selectedSchema() || undefined) : undefined,
                   });
                 }
               }}
@@ -821,8 +852,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               saveDialogError.set(null);
             }}
           />
-          <If when={Boolean(saveDialogError())}>
-            <Text class="text-xs text-destructive">{saveDialogError()}</Text>
+          <If when={saveDialogError()}>
+            {(err) => <ErrorBanner message={err()} variant="inline" />}
           </If>
         </View>
       </ModalDialog>

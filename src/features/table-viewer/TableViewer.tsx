@@ -1,12 +1,13 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
+  AppTooltip,
   Badge,
   Button,
   Checkbox,
   DataGrid,
+  ErrorBanner,
   Icon,
-  IconButton,
   LoadingIndicator,
   Popover,
   type DatasetMutationSummary,
@@ -432,7 +433,19 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
                       {(col) => {
                         const visible = () => !hiddenColumns().has(col().name);
                         return (
-                          <View class="flex-row items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-accent/50">
+                          <View
+                            class="flex-row items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-accent/50"
+                            tooltip={
+                              <AppTooltip
+                                text={
+                                  col().dataType
+                                    ? `${col().name} — ${col().dataType}`
+                                    : col().name
+                                }
+                                mono
+                              />
+                            }
+                          >
                             <Checkbox
                               checked={visible()}
                               disabled={visible() && visibleColumnCount() <= 1}
@@ -440,7 +453,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
                               onChange={(checked) => toggleColumnVisibility(col().name, checked)}
                               class="min-w-0 flex-1"
                             />
-                            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            <Text class="max-w-28 shrink-0 truncate font-mono text-[10px] text-muted-foreground">
                               {col().dataType}
                             </Text>
                           </View>
@@ -512,10 +525,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       </If>
       <If when={errorMsg()}>
         {(err) => (
-          <View class="flex-row items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-            <Text class="flex-1 font-mono text-[11px] text-destructive">{err()}</Text>
-            <IconButton icon="x" size="xs" accessibilityLabel={t("common.close")} onPress={() => errorMsg.set(null)} />
-          </View>
+          <ErrorBanner message={err()} mono onDismiss={() => errorMsg.set(null)} />
         )}
       </If>
 

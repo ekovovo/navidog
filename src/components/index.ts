@@ -33,16 +33,26 @@ export {
   type ContextMenuProps,
   type DropdownMenuProps,
 } from "./Menu";
-export { DrawerSheet, Popover, type AppPopoverProps, type DrawerSheetProps } from "./Overlay";
+export {
+  AppTooltip,
+  DrawerSheet,
+  Popover,
+  type AppPopoverProps,
+  type AppTooltipProps,
+  type DrawerSheetProps,
+} from "./Overlay";
 export {
   Badge,
+  CopyErrorButton,
   EmptyState,
+  ErrorBanner,
   LoadingIndicator,
   LoadingOverlay,
   Separator,
   type BadgeProps,
   type BadgeTone,
   type EmptyStateProps,
+  type ErrorBannerProps,
 } from "./Badge";
 export {
   HALF_TURN_MS,

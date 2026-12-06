@@ -1,5 +1,6 @@
 import { signal, split, Text, View, type InputRef, type ViewRef } from "nsh";
 import { Input as BaseInput, type InputProps as BaseInputProps } from "nsh/base";
+import { CopyErrorButton } from "./Badge";
 import { Icon } from "./Icon";
 import { IconButton } from "./Button";
 
@@ -119,12 +120,17 @@ export function Field(props: FieldProps) {
       />
       <If when={message()}>
         {(msg) => (
-          <Text
-            ref={hintRef}
-            class={`text-xs ${props.error ? "text-destructive" : "text-muted-foreground"}`}
-          >
-            {msg()}
-          </Text>
+          <View class="flex-row items-start justify-between gap-1.5">
+            <Text
+              ref={hintRef}
+              class={`flex-1 text-xs ${props.error ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {msg()}
+            </Text>
+            <If when={Boolean(props.error)}>
+              <CopyErrorButton text={msg()} />
+            </If>
+          </View>
         )}
       </If>
     </View>

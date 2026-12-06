@@ -462,7 +462,9 @@ impl Session for SqliteSession {
         table: &str,
         changes: &[RowChange],
     ) -> Result<Vec<String>> {
-        let sc = schema.or(database);
+        let sc = schema
+            .filter(|s| !s.is_empty())
+            .or_else(|| database.filter(|d| !d.is_empty()));
         let stmts = build_row_change_sql(Dialect::Sqlite, sc, table, changes)?;
         let stmts_run = stmts.clone();
         self.with_conn(move |conn| {
@@ -841,5 +843,27 @@ mod tests {
             .unwrap();
         assert!(check.succeeded);
         assert_eq!(check.lines[0], "ok");
+
+        // Empty schema falls back cleanly to database ("main")
+        let mut key2 = BTreeMap::new();
+        key2.insert("id".into(), CellValue::Int(2));
+        let mut patch2 = BTreeMap::new();
+        patch2.insert("name".into(), CellValue::Text("Bobby".into()));
+        let executed = session
+            .apply_changes(
+                Some("main"),
+                Some(""),
+                "users",
+                &[RowChange::Update {
+                    key: key2,
+                    changes: patch2,
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            executed[0],
+            "UPDATE \"main\".\"users\" SET \"name\" = 'Bobby' WHERE \"id\" = 2;"
+        );
     }
 }

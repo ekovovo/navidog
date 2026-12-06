@@ -2,9 +2,11 @@ import { effect, signal, Text, View } from "nsh";
 import type { TreeEntry } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
+  AppTooltip,
   Badge,
   Button,
   ConfirmDialog,
+  ErrorBanner,
   Field,
   Icon,
   LoadingIndicator,
@@ -234,7 +236,6 @@ export function NavigatorTree() {
           onExpand={(e) => handleExpand(e.id)}
           onAction={(e) => handleAction(e.id)}
           accessibilityLabel={t("shell.sidebar_title")}
-          reveal
           renderItem={(entry: TreeEntry) => {
             const meta = metaMap.get(entry.id);
             const indent = entry.depth * 14;
@@ -244,6 +245,7 @@ export function NavigatorTree() {
                 testID={entry.id}
                 class="h-[27px] w-full flex-row items-center gap-1.5 px-1.5"
                 style={{ paddingLeft: indent + 6 }}
+                tooltip={entry.label ? <AppTooltip text={entry.label} /> : undefined}
                 onContextMenu={(e) => {
                   selected.set(entry.id);
                   openMenu(metaMap.get(entry.id) ?? meta, e.pagePosition);
@@ -254,7 +256,7 @@ export function NavigatorTree() {
                     name="chevron-right"
                     size={12}
                     tone="muted-foreground"
-                    class="group-aria-expanded:rotate-90"
+                    class="transition-transform duration-120 group-aria-expanded:rotate-90"
                   />
                 </If>
                 <If when={!entry.folder}>
@@ -395,8 +397,8 @@ export function NavigatorTree() {
             value={renameQueryModal().newName}
             onChange={(newName) => renameQueryModal.update((m) => ({ ...m, newName, error: null }))}
           />
-          <If when={Boolean(renameQueryModal().error)}>
-            <Text class="text-xs text-destructive">{renameQueryModal().error}</Text>
+          <If when={renameQueryModal().error}>
+            {(err) => <ErrorBanner message={err()} variant="inline" />}
           </If>
         </View>
       </ModalDialog>

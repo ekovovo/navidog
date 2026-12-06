@@ -2,7 +2,9 @@ import { cleanup, platform, Text, View, type JSX } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
+  AppTooltip,
   Button,
+  CopyErrorButton,
   DockWorkspace,
   EmptyState,
   Icon,
@@ -169,12 +171,15 @@ function ConnectedTabGate(props: { tab: WorkspaceTab; children: JSX.Element }) {
                     </View>
                     <If when={connError()}>
                       {(err) => (
-                        <Text
-                          testID="disconnected-tab-error"
-                          class="max-w-sm text-center text-xs text-destructive"
-                        >
-                          {err()}
-                        </Text>
+                        <View class="max-w-sm flex-row items-start justify-center gap-1.5">
+                          <Text
+                            testID="disconnected-tab-error"
+                            class="flex-1 text-center text-xs text-destructive"
+                          >
+                            {err()}
+                          </Text>
+                          <CopyErrorButton text={err()} />
+                        </View>
                       )}
                     </If>
                   </View>
@@ -219,24 +224,36 @@ function StatusBar() {
         platform.os === "macos" ? "bg-surface-subtle/60" : "bg-surface-subtle"
       }`}
     >
-      <View class="flex-row items-center gap-2">
+      <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden pr-2">
         <View
-          class={`size-1.5 rounded-full ${
+          class={`size-1.5 shrink-0 rounded-full ${
             statusInfo().connected ? "bg-success" : "bg-muted-foreground/45"
           }`}
         />
-        <Text class="text-[11px] text-muted-foreground">
+        <Text
+          class="max-w-52 shrink-0 truncate text-[11px] text-muted-foreground"
+          tooltip={
+            <AppTooltip text={statusInfo().connectionLabel ?? t("app.no_connection")} />
+          }
+        >
           {statusInfo().connectionLabel ?? t("app.no_connection")}
         </Text>
         <If when={globalBusyLabel()}>
-          {(lbl) => <LoadingIndicator label={lbl()} class="ml-1" />}
+          {(lbl) => <LoadingIndicator label={lbl()} class="ml-1 shrink-0" />}
         </If>
         <If when={statusInfo().message}>
-          {(msg) => <Text class="text-[11px] text-foreground">{msg()}</Text>}
+          {(msg) => (
+            <Text
+              class="min-w-0 flex-1 truncate text-[11px] text-foreground"
+              tooltip={<AppTooltip text={msg()} />}
+            >
+              {msg()}
+            </Text>
+          )}
         </If>
       </View>
 
-      <View class="flex-row items-center gap-3">
+      <View class="shrink-0 flex-row items-center gap-3">
         <If when={(statusInfo().pendingChanges ?? 0) > 0}>
           <Text class="text-[11px] font-medium text-warning">
             {t("shell.status_changes", { count: statusInfo().pendingChanges ?? 0 })}
@@ -391,6 +408,7 @@ export function AppShell(props: AppShellSlots) {
               return (
                 <View
                   class="flex-row items-center gap-1"
+                  tooltip={tab ? <AppTooltip text={tab.title} /> : undefined}
                   onContextMenu={(e) => openTabContextMenu(dockTab.panel, e.pagePosition)}
                 >
                   {tab && (

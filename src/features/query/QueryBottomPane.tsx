@@ -3,7 +3,9 @@ import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
+  CopyErrorButton,
   DataGrid,
+  ErrorBanner,
   Icon,
   IconButton,
   LoadingOverlay,
@@ -142,6 +144,9 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
                   >
                     {m().text}
                   </Text>
+                  <If when={m().kind === "error"}>
+                    <CopyErrorButton text={m().text} />
+                  </If>
                 </View>
               )}
             </Each>
@@ -206,7 +211,7 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
                   <Text class="font-mono text-xs text-foreground">{entry().sql}</Text>
                   <If when={entry().error}>
                     {(err) => (
-                      <Text class="mt-1 font-mono text-[11px] text-destructive">{err()}</Text>
+                      <ErrorBanner message={err()} variant="inline" mono class="mt-1" />
                     )}
                   </If>
                 </View>

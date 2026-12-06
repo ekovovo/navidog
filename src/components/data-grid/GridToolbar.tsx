@@ -4,6 +4,7 @@ import type { DataTableSelection } from "navidog-data-table";
 import type { ResultColumn } from "../../lib/native";
 import { Button } from "../Button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from "../Menu";
+import { AppTooltip } from "../Overlay";
 import type { CopyFormat } from "./gridUtils";
 
 export interface GridToolbarProps {
@@ -28,43 +29,59 @@ export interface GridToolbarProps {
 /** Compact strip above the DataTable showing active edit helpers or matrix dimensions + copy/paste actions. */
 export function GridToolbar(props: GridToolbarProps) {
   return (
-    <View class="h-7 flex-row items-center justify-between border-b border-hairline bg-surface-subtle/60 px-2.5">
-      <View class="flex-row items-center gap-2">
+    <View class="h-7 flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle/60 px-2.5">
+      <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden">
         <If when={!props.editingCell}>
-          <View class="flex-row items-center gap-2">
+          <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden">
             <Text
-              class="font-mono text-[11px] text-muted-foreground"
+              class="shrink-0 font-mono text-[11px] text-muted-foreground"
               style={{ fontVariant: ["tabular-nums"] }}
             >
               {props.rowCount} × {props.columnCount}
             </Text>
             <If when={props.selection?.row == null && props.selection?.column != null}>
-              <Text class="font-mono text-[11px] font-medium text-primary">
+              <Text
+                class="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-primary"
+                tooltip={
+                  props.columns[props.selection!.column!]?.name ? (
+                    <AppTooltip
+                      text={props.columns[props.selection!.column!]!.name}
+                      mono
+                    />
+                  ) : undefined
+                }
+              >
                 · {props.columns[props.selection!.column!]?.name ?? ""}
               </Text>
             </If>
           </View>
         </If>
         <If when={props.editingCell}>
-          {(ed) => (
-            <View class="flex-row items-center gap-1.5">
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                Row {ed().row + 1} · {props.columns[ed().col]?.name ?? ""}
-              </Text>
-              <Button
-                size="xs"
-                variant="outline"
-                label={t("grid.set_null")}
-                onPress={() => props.onSetNull(ed().row, ed().col)}
-              />
-              <Button
-                size="xs"
-                variant="ghost"
-                label={t("common.cancel")}
-                onPress={props.onCancelEdit}
-              />
-            </View>
-          )}
+          {(ed) => {
+            const label = () => `Row ${ed().row + 1} · ${props.columns[ed().col]?.name ?? ""}`;
+            return (
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
+                <Text
+                  class="min-w-0 shrink truncate font-mono text-[11px] text-muted-foreground"
+                  tooltip={<AppTooltip text={label()} mono />}
+                >
+                  {label()}
+                </Text>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  label={t("grid.set_null")}
+                  onPress={() => props.onSetNull(ed().row, ed().col)}
+                />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  label={t("common.cancel")}
+                  onPress={props.onCancelEdit}
+                />
+              </View>
+            );
+          }}
         </If>
       </View>
 

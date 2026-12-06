@@ -29,13 +29,16 @@ pub enum ColumnKeyBadge {
 pub struct MultiSortIndicator {
     pub column: String,
     pub direction: SortDir,
+    #[serde(default)]
     pub priority: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SortDir {
+    #[serde(alias = "ascending")]
     Asc,
+    #[serde(alias = "descending")]
     Desc,
 }
 
@@ -98,5 +101,22 @@ mod tests {
         assert_eq!(s4.len(), 1);
         assert_eq!(s4[0].column, "id");
         assert_eq!(s4[0].priority, 1);
+    }
+
+    #[test]
+    fn json_roundtrip_and_direction_aliases() {
+        let asc: Vec<MultiSortIndicator> =
+            serde_json::from_str(r#"[{"column":"id","direction":"asc","priority":1}]"#).unwrap();
+        let desc = toggle_multi_sort(&asc, "id", false);
+        assert_eq!(desc.len(), 1);
+        assert_eq!(desc[0].direction, SortDir::Desc);
+
+        let cleared = toggle_multi_sort(&desc, "id", false);
+        assert!(cleared.is_empty());
+
+        let legacy: Vec<MultiSortIndicator> =
+            serde_json::from_str(r#"[{"column":"id","direction":"ascending"}]"#).unwrap();
+        let next = toggle_multi_sort(&legacy, "id", false);
+        assert_eq!(next[0].direction, SortDir::Desc);
     }
 }

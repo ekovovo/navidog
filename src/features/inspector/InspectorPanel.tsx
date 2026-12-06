@@ -1,6 +1,7 @@
 import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
+  AppTooltip,
   Badge,
   Button,
   CodeEditor,
@@ -113,12 +114,28 @@ export function InspectorPanel() {
                   </View>
                   <View class="min-w-0 flex-1 gap-0.5">
                     <View class="flex-row items-center gap-1.5">
-                      <Text class="truncate text-[13px] font-semibold text-foreground">
+                      <Text
+                        class="truncate text-[13px] font-semibold text-foreground"
+                        tooltip={<AppTooltip text={detail().tableName} />}
+                      >
                         {detail().tableName}
                       </Text>
                       <Badge label={`#${detail().rowIndex + 1}`} tone="neutral" />
                     </View>
-                    <Text class="truncate font-mono text-[11px] text-muted-foreground">
+                    <Text
+                      class="truncate font-mono text-[11px] text-muted-foreground"
+                      tooltip={
+                        [detail().connectionName, detail().database, detail().schema].filter(Boolean)
+                          .length > 0 ? (
+                          <AppTooltip
+                            text={[detail().connectionName, detail().database, detail().schema]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            mono
+                          />
+                        ) : undefined
+                      }
+                    >
                       {[detail().connectionName, detail().database, detail().schema]
                         .filter(Boolean)
                         .join(" · ")}
@@ -160,10 +177,25 @@ export function InspectorPanel() {
                     <Icon name={iconForTarget(item().kind)} size={18} tone="primary" />
                   </View>
                   <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="truncate text-[13px] font-semibold text-foreground">
+                    <Text
+                      class="truncate text-[13px] font-semibold text-foreground"
+                      tooltip={<AppTooltip text={item().name} />}
+                    >
                       {item().name}
                     </Text>
-                    <Text class="truncate font-mono text-[11px] text-muted-foreground">
+                    <Text
+                      class="truncate font-mono text-[11px] text-muted-foreground"
+                      tooltip={
+                        [conn()?.name, item().database, item().schema].filter(Boolean).length > 0 ? (
+                          <AppTooltip
+                            text={[conn()?.name, item().database, item().schema]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            mono
+                          />
+                        ) : undefined
+                      }
+                    >
                       {[conn()?.name, item().database, item().schema].filter(Boolean).join(" · ")}
                     </Text>
                   </View>
@@ -278,8 +310,11 @@ export function InspectorPanel() {
                                 style={{ borderRadius: 7, borderCurve: "continuous" }}
                               >
                                 <View class="flex-row items-center justify-between gap-2">
-                                  <View class="flex-1 flex-row items-center gap-1.5">
-                                    <Text class="truncate text-xs font-medium text-foreground">
+                                  <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                                    <Text
+                                      class="truncate text-xs font-medium text-foreground"
+                                      tooltip={<AppTooltip text={col().name} mono />}
+                                    >
                                       {col().name}
                                     </Text>
                                     <If when={col().primaryKey}>
@@ -289,12 +324,30 @@ export function InspectorPanel() {
                                       <Badge label="NN" tone="neutral" />
                                     </If>
                                   </View>
-                                  <Text class="font-mono text-[11px] text-muted-foreground">
+                                  <Text
+                                    class="max-w-28 shrink-0 truncate font-mono text-[11px] text-muted-foreground"
+                                    tooltip={<AppTooltip text={col().dataType} mono />}
+                                  >
                                     {col().dataType}
                                   </Text>
                                 </View>
                                 <If when={col().defaultValue || col().comment}>
-                                  <Text class="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground">
+                                  <Text
+                                    class="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground"
+                                    tooltip={
+                                      <AppTooltip
+                                        text={[
+                                          col().defaultValue
+                                            ? `DEFAULT ${col().defaultValue}`
+                                            : null,
+                                          col().comment,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                        mono
+                                      />
+                                    }
+                                  >
                                     {[
                                       col().defaultValue ? `DEFAULT ${col().defaultValue}` : null,
                                       col().comment,
@@ -369,7 +422,12 @@ function RowDetailField(props: {
     >
       <View class="flex-row items-center justify-between gap-2">
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-          <Text class="truncate text-xs font-medium text-foreground">{props.column.name}</Text>
+          <Text
+            class="truncate text-xs font-medium text-foreground"
+            tooltip={<AppTooltip text={props.column.name} mono />}
+          >
+            {props.column.name}
+          </Text>
           <If when={props.column.primaryKey}>
             <Badge label="PK" tone="pk" />
           </If>
@@ -380,16 +438,22 @@ function RowDetailField(props: {
             <Badge label="NN" tone="neutral" />
           </If>
         </View>
-        <View class="shrink-0 flex-row items-center gap-1">
+        <View
+          class="max-w-28 shrink-0 flex-row items-center gap-1 overflow-hidden"
+          tooltip={<AppTooltip text={props.column.dataType} mono />}
+        >
           <Icon name={typeVis().icon} size={10} class={typeVis().textClass} />
-          <Text class={`font-mono text-[10.5px] ${typeVis().textClass}`}>
+          <Text class={`truncate font-mono text-[10.5px] ${typeVis().textClass}`}>
             {props.column.dataType}
           </Text>
         </View>
       </View>
 
       <If when={Boolean(props.column.comment?.trim())}>
-        <Text class="truncate text-[10.5px] text-muted-foreground">
+        <Text
+          class="truncate text-[10.5px] text-muted-foreground"
+          tooltip={<AppTooltip text={props.column.comment!.trim()} />}
+        >
           {props.column.comment}
         </Text>
       </If>

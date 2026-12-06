@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Select as BaseSelect, type SelectItem } from "nsh/base";
 import { Icon } from "./Icon";
+import { AppTooltip } from "./Overlay";
 
 export interface SelectOption {
   value: string;
@@ -48,6 +49,7 @@ export function Select(props: AppSelectProps) {
       class={props.class}
       trigger={
         <View
+          tooltip={currentLabel() ? <AppTooltip text={currentLabel()} /> : undefined}
           class={`flex-row items-center justify-between rounded-(--radius) border border-input bg-background hover:bg-accent/50 focus-visible:border-ring disabled:opacity-45 ${
             isXs() ? "h-6 gap-1.5 px-2" : "h-7 gap-2 px-2.5"
           }`}

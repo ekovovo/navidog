@@ -1,6 +1,40 @@
 import { Text, View, type JSX } from "nsh";
-import { Popover as BasePopover, Sheet as BaseSheet } from "nsh/base";
+import {
+  Popover as BasePopover,
+  Sheet as BaseSheet,
+  Tooltip as BaseTooltip,
+} from "nsh/base";
 import { IconButton } from "./Button";
+
+export interface AppTooltipProps {
+  text?: string | null;
+  children?: JSX.Element;
+  mono?: boolean;
+  delay?: number;
+  placement?: "top" | "bottom" | "left" | "right";
+  class?: string;
+}
+
+/** Styled floating tooltip wrapping `nsh/base` Tooltip for buttons and truncated labels. */
+export function AppTooltip(props: AppTooltipProps) {
+  return (
+    <BaseTooltip
+      delay={props.delay ?? 350}
+      placement={props.placement}
+      class={`max-w-[360px] rounded-[7px] border border-border/80 bg-popover px-2.5 py-1.5 shadow-md ${props.class ?? ""}`}
+    >
+      {"children" in props ? (
+        props.children
+      ) : (
+        <Text
+          class={`text-xs text-popover-foreground ${props.mono ? "font-mono" : ""}`}
+        >
+          {props.text ?? ""}
+        </Text>
+      )}
+    </BaseTooltip>
+  );
+}
 
 export interface AppPopoverProps {
   open?: boolean;

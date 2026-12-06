@@ -333,6 +333,11 @@ grid:
   columns_picker: Columns
   show_all_columns: Show All
   row_details: Row Details
+  copy_as: Copy As
+  copy_as_tsv: TSV
+  copy_as_csv: CSV
+  copy_as_json: JSON
+  copy_as_insert: INSERT SQL
   copy_tsv: Copy as TSV
   copy_csv: Copy as CSV
   copy_json: Copy as JSON

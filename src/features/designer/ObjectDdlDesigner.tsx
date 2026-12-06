@@ -1,6 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Button, CodeEditor, Icon, IconButton, LoadingIndicator } from "../../components";
+import { Badge, Button, CodeEditor, ErrorBanner, Icon, IconButton, LoadingIndicator } from "../../components";
 import { nativeApi, type Dialect, type ObjectKind } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { connections, refreshAllObjects } from "../../stores/connections";
@@ -144,10 +144,7 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
 
       <If when={errorMsg()}>
         {(err) => (
-          <View class="flex-row items-center justify-between border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-            <Text class="flex-1 font-mono text-xs text-destructive">{err()}</Text>
-            <IconButton icon="x" size="xs" accessibilityLabel={t("common.close")} onPress={() => errorMsg.set(null)} />
-          </View>
+          <ErrorBanner message={err()} mono onDismiss={() => errorMsg.set(null)} />
         )}
       </If>
       <If when={successMsg()}>

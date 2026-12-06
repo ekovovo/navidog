@@ -102,9 +102,10 @@ export function normalizeSortDirection(dir: string): "asc" | "desc" {
 
 export function toRustSortJson(sorts: SortSpec[]): string {
   return JSON.stringify(
-    sorts.map((s) => ({
+    sorts.map((s, idx) => ({
       column: s.column,
-      direction: s.direction === "desc" ? "descending" : "ascending",
+      direction: s.direction,
+      priority: idx + 1,
     })),
   );
 }

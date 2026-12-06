@@ -3,6 +3,7 @@ import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
+  ErrorBanner,
   Icon,
   ModalDialog,
   TextInput,
@@ -119,9 +120,12 @@ export function MaintenanceView(props: { tab: WorkspaceTab }) {
 
       <If when={errorMsg()}>
         {(err) => (
-          <View class="border-b border-destructive/30 bg-destructive/10 px-4 py-2">
-            <Text class="font-mono text-xs text-destructive">{err()}</Text>
-          </View>
+          <ErrorBanner
+            message={err()}
+            mono
+            class="px-4 py-2"
+            onDismiss={() => errorMsg.set(null)}
+          />
         )}
       </If>
 
@@ -309,7 +313,7 @@ export function CreateDbSchemaDialog() {
         </If>
 
         <If when={errorMsg()}>
-          {(err) => <Text class="font-mono text-xs text-destructive">{err()}</Text>}
+          {(err) => <ErrorBanner message={err()} variant="inline" mono />}
         </If>
       </View>
     </ModalDialog>

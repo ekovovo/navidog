@@ -5,6 +5,7 @@ import {
   Button,
   Checkbox,
   CodeEditor,
+  ErrorBanner,
   Icon,
   IconButton,
   LoadingIndicator,
@@ -385,10 +386,7 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
       </If>
       <If when={errorMsg()}>
         {(err) => (
-          <View class="flex-row items-center justify-between border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-            <Text class="flex-1 font-mono text-xs text-destructive">{err()}</Text>
-            <IconButton icon="x" size="xs" accessibilityLabel={t("common.close")} onPress={() => errorMsg.set(null)} />
-          </View>
+          <ErrorBanner message={err()} mono onDismiss={() => errorMsg.set(null)} />
         )}
       </If>
       <If when={successMsg()}>

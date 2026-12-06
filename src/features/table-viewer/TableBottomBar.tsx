@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, IconButton, RefreshButton, Select, Separator } from "../../components";
+import { AppTooltip, Button, IconButton, RefreshButton, Select, Separator } from "../../components";
 
 const PAGE_SIZE_OPTIONS = [
   { value: "100", label: "100" },
@@ -93,7 +93,10 @@ export function TableBottomBar(props: TableBottomBarProps) {
       </View>
 
       {/* Center: Live SQL preview */}
-      <Text class="min-w-0 flex-1 truncate px-2 text-center font-mono text-[10.5px] text-muted-foreground">
+      <Text
+        class="min-w-0 flex-1 truncate px-2 text-center font-mono text-[10.5px] text-muted-foreground"
+        tooltip={props.liveSqlPreview ? <AppTooltip text={props.liveSqlPreview} mono /> : undefined}
+      >
         {props.liveSqlPreview}
       </Text>
 

@@ -128,10 +128,16 @@ export function showGridContextMenu(p: GridContextMenuParams): void {
             onSelect: () => p.onCopyCell(row!, col!),
           }
         : null,
-      { label: t("grid.copy_tsv"), onSelect: () => p.onCopy("tsv") },
-      { label: t("grid.copy_csv"), onSelect: () => p.onCopy("csv") },
-      { label: t("grid.copy_json"), onSelect: () => p.onCopy("json") },
-      { label: t("grid.copy_insert"), onSelect: () => p.onCopy("insert") },
+      {
+        label: t("grid.copy_as"),
+        submenu: [
+          { label: t("grid.copy_as_tsv"), onSelect: () => p.onCopy("tsv") },
+          { label: t("grid.copy_as_csv"), onSelect: () => p.onCopy("csv") },
+          { label: t("grid.copy_as_json"), onSelect: () => p.onCopy("json") },
+          { type: "separator" as const },
+          { label: t("grid.copy_as_insert"), onSelect: () => p.onCopy("insert") },
+        ],
+      },
       editable && p.hasBatchPaste
         ? {
             label: t("common.paste"),

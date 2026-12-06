@@ -27,6 +27,7 @@ import { settings } from "../../stores/settings";
 import { isInspectorOpen } from "../../stores/workspace";
 import { LoadingOverlay } from "../Badge";
 import { Icon } from "../Icon";
+import { AppTooltip } from "../Overlay";
 import { showColumnHeaderContextMenu, showGridContextMenu } from "./gridContextMenu";
 import { GridToolbar } from "./GridToolbar";
 import {
@@ -398,6 +399,9 @@ export function DataGrid(props: DataGridProps) {
           headerCell: "border-r border-hairline px-2 text-xs font-medium text-foreground",
           headerCellSorted: "bg-accent/50",
           headerCellSelected: "bg-primary/18 text-primary",
+          sortIndicator: "rounded-[4px] hover:bg-accent active:bg-accent/80 transition-colors duration-120",
+          sortAscending: "text-muted-foreground/45 selected:text-primary",
+          sortDescending: "text-muted-foreground/45 selected:text-primary",
           row: "border-b border-hairline/50",
           rowOdd: "bg-surface-subtle/40",
           rowHover: "bg-accent/35",
@@ -432,8 +436,44 @@ export function DataGrid(props: DataGridProps) {
             if (!showComment() || !commentText) return ty;
             return ty ? `${ty}  ${commentText}` : commentText;
           })();
+          const flags = [
+            col?.primaryKey ? "PK" : null,
+            !col?.primaryKey && col?.foreignKey ? "FK" : null,
+            col && !col.nullable ? "NOT NULL" : null,
+          ].filter(Boolean) as string[];
+          const headerTooltip = (
+            <AppTooltip>
+              <View class="gap-1">
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Text class="text-[11.5px] font-semibold text-popover-foreground">
+                    {header.title}
+                  </Text>
+                  {flags.map((flag) => (
+                    <View class="rounded bg-muted px-1 py-0.5">
+                      <Text class="font-mono text-[9.5px] font-medium text-muted-foreground">
+                        {flag}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                {col?.dataType ? (
+                  <Text class={`font-mono text-[10.5px] ${typeVis.textClass}`}>
+                    {col.dataType}
+                  </Text>
+                ) : null}
+                {commentText ? (
+                  <Text class="text-[11px] text-muted-foreground">
+                    {commentText}
+                  </Text>
+                ) : null}
+              </View>
+            </AppTooltip>
+          );
           return (
-            <View class="flex-1 justify-center overflow-hidden py-0.5">
+            <View
+              class="flex-1 justify-center overflow-hidden py-0.5"
+              tooltip={headerTooltip}
+            >
               <View class="flex-row items-center justify-between gap-1">
                 <View class="flex-1 flex-row items-center gap-1 overflow-hidden">
                   <If when={col?.primaryKey}>
@@ -450,12 +490,12 @@ export function DataGrid(props: DataGridProps) {
                     {titleLine}
                   </Text>
                 </View>
-                <If when={sortInfo}>
+                <If when={sortInfo && (props.sorts?.length ?? 0) > 1 ? sortInfo : null}>
                   {(info) => (
-                    <View class="flex-row items-center gap-0.5 rounded bg-primary/15 px-1">
+                    <View class="shrink-0 flex-row items-center gap-0.5 rounded bg-primary/15 px-1">
                       <Text class="font-mono text-[10px] font-semibold text-primary">
                         {info().direction === "asc" ? "↑" : "↓"}
-                        {(props.sorts?.length ?? 0) > 1 ? String(info().priority) : ""}
+                        {String(info().priority)}
                       </Text>
                     </View>
                   )}

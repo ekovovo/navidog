@@ -1,7 +1,7 @@
 import { platform, Text, View } from "nsh";
 import { TitleBar as WindowTitleBar } from "nsh/base";
 import { t } from "nsh/i18n";
-import { Button, IconButton, Separator, type IconName } from "../../components";
+import { AppTooltip, Button, IconButton, Separator, type IconName } from "../../components";
 import { SHORTCUTS, shortcutLabel, triggerNewQuery } from "../../lib/shortcuts";
 import {
   activeObjectCategory,
@@ -120,6 +120,11 @@ export function TitleBar() {
         icon="search"
         onPress={() => quickOpenOpen.set(true)}
         accessibilityLabel={t("menu.quick_open")}
+        tooltip={
+          <AppTooltip
+            text={`${t("command.quick_open_placeholder")} (${shortcutLabel(SHORTCUTS.quickOpen)})`}
+          />
+        }
         class="mx-3 h-8 max-w-72 min-w-24 flex-1 justify-between border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
         style={{
           borderRadius: 16,
