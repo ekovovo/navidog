@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, keymap, signal, Text, View } from "nsh";
 import type { EditorCompletionItem, EditorCompletionKind, EditorRef } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
@@ -25,7 +25,7 @@ import {
   type QueryResultSet,
   type SqlHistoryEntry,
 } from "../../lib/native";
-import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { registerGlobalActionHandlers, SHORTCUTS } from "../../lib/shortcuts";
 import {
   activeConnectionId,
   activeDatabase,
@@ -470,6 +470,19 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     });
   });
 
+  // The code editor binds Command+Enter to insert-line-below. Take that key only while this editor is focused.
+  const editorFocused = signal(false);
+  effect(() => {
+    if (activeTabId() !== props.tab.id || !editorFocused()) return;
+    return keymap.bind(
+      SHORTCUTS.runQueryAlt,
+      () => {
+        void runSql(false);
+      },
+      { when: "always", overFocused: true },
+    );
+  });
+
   const bottomTabs = (): TabOption[] => {
     const out: TabOption[] = [];
     results().forEach((entry, idx) => {
@@ -669,6 +682,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             placeholder="SELECT * FROM ..."
             completion
             completionTriggerCharacters={["."]}
+            onFocus={() => editorFocused.set(true)}
+            onBlur={() => editorFocused.set(false)}
             onChange={({ value }) => {
               sql.set(value);
               const isDirty = savedName()
