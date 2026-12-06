@@ -143,6 +143,7 @@ settings:
   check_now: Check Now
   update_up_to_date: You are up to date (v%{version}).
   update_available: Version %{version} is available.
+  update_notes: What's New
   update_downloading: Downloading update (%{percent}%)…
   update_ready_restart: Update downloaded and ready to install.
   install_and_restart: Install & Restart

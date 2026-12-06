@@ -30,6 +30,10 @@ Navidog is a Navicat-style cross-platform database workbench built with **NSH** 
 - **i18n**: every user-visible string belongs in both `locales/en.yml` and `locales/zh-CN.yml`. Note that headless `nsh test` runs in `en`, while `nsh test --target macos` inherits the host OS locale.
 - **macOS test runner boundary**: `--target macos` test files run in the driver process and cannot import `navidog-native` directly; drive UI flows through `open("./App.tsx")`.
 
+## Changelog
+
+User-visible changes get one English bullet under `## Unreleased` in `docs/CHANGELOG.md`. `scripts/release.sh <version>` moves that section under the new version, commits `docs/CHANGELOG.md`, and tags `v<version>`. Nightly update notes come from commits since the previous nightly; CI writes them.
+
 ## CI & Packaging Rules
 
 - `nsh.dev/install.sh` pins versions via environment variable `NSH_VERSION="v0.8.1"` (never a `--version` CLI flag). Windows runners install via `irm https://nsh.dev/install.ps1 | iex`.

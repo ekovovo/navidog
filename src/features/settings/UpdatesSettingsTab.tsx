@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { TextView } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Button, CopyErrorButton, Select, Switch } from "../../components";
 import { settings, updateSettings, type UpdateChannel } from "../../stores/settings";
@@ -128,6 +129,27 @@ export function UpdatesSettingsTab() {
           )}
         </View>
       )}
+
+      {(() => {
+        const s = upd();
+        const notes =
+          s.kind === "available" || s.kind === "downloading" || s.kind === "ready"
+            ? (s.update.notes?.trim() ?? "")
+            : "";
+        if (!notes) return null;
+        return (
+          <SettingsGroup title={t("settings.update_notes")}>
+            <View class="px-3.5 py-3">
+              <TextView
+                markdown={notes}
+                selectable
+                links="open"
+                class="text-[13px] leading-5 text-foreground"
+              />
+            </View>
+          </SettingsGroup>
+        );
+      })()}
     </View>
   );
 }

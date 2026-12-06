@@ -257,11 +257,11 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           NSH_UPDATE_PRIVATE_KEY: ${{ secrets.NSH_UPDATE_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Stamp the packaged version/build into nsh.json so `nsh update-manifest`
           # strips `<name>-<version>-` accurately into `<os>-<arch>` platform keys.
-          python3 -c '
-          import json, os
+          python3 -c 'import json, os, textwrap; exec(textwrap.dedent("""
           with open("nsh.json", "r", encoding="utf-8") as f:
               cfg = json.load(f)
           cfg["version"] = os.environ["VERSION"]
@@ -269,12 +269,37 @@ jobs:
               cfg["build"] = int(os.environ["BUILD_NUM"])
           with open("nsh.json", "w", encoding="utf-8") as f:
               json.dump(cfg, f, indent=2)
-              f.write("\n")
-          '
+              f.write("\\n")
+          """))'
           if [ "$CHANNEL" = "release" ]; then
-            git log -n 30 --pretty=format:"- %s (%h)" > NOTES.md
+            python3 -c 'import os, sys, textwrap; exec(textwrap.dedent("""
+            version = os.environ["VERSION"]
+            lines = open("docs/CHANGELOG.md", encoding="utf-8").read().splitlines()
+            prefix = "## " + version
+            start = next((i for i, line in enumerate(lines) if line == prefix or line.startswith(prefix + " ")), None)
+            if start is None:
+                sys.exit("docs/CHANGELOG.md has no section for " + version)
+            body = []
+            for line in lines[start + 1:]:
+                if line.startswith("## "):
+                    break
+                body.append(line)
+            notes = "\\n".join(body).strip()
+            if not notes:
+                sys.exit("changelog section " + version + " is empty")
+            open("NOTES.md", "w", encoding="utf-8").write(lines[start] + "\\n\\n" + notes + "\\n")
+            """))'
           else
-            echo "Nightly build ${VERSION} (commit ${SHORT_SHA})." > NOTES.md
+            PREV="$(gh release view nightly --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+            NOTES=""
+            if [ -n "$PREV" ] && git rev-parse --verify "${PREV}^{commit}" >/dev/null 2>&1; then
+              NOTES="$(git log --no-merges --pretty=format:'- %s' "${PREV}..HEAD")"
+            fi
+            if [ -z "$NOTES" ]; then
+              echo "Nightly build ${VERSION}." > NOTES.md
+            else
+              printf '%s\n' "$NOTES" > NOTES.md
+            fi
           fi
           mkdir -p manifest
           ARGS=(
