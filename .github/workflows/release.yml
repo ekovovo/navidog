@@ -47,15 +47,16 @@ jobs:
             echo "release_title=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
             CHANNEL=nightly
-            # Numeric UTC stamp, then the SHA. Semver compares the number
-            # before the SHA, so a newer build sorts higher when its short
-            # SHA does not. ponytail: two publishes in the same UTC minute
-            # still fall through to SHA order.
+            # Minute stamp in the version: semver compares it before the SHA.
+            # ponytail: two publishes in the same UTC minute still fall through
+            # to SHA order. --build is a u32 (max 4294967295); a minute stamp
+            # does not fit, so the build number stays at hour resolution.
             STAMP="$(date -u +'%Y%m%d%H%M')"
+            BUILD_NUM="$(date -u +'%Y%m%d%H')"
             BASE_VER="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
             echo "channel=nightly" >> "$GITHUB_OUTPUT"
             echo "version=${BASE_VER}-nightly.${STAMP}.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-            echo "build_num=${STAMP}" >> "$GITHUB_OUTPUT"
+            echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
             echo "release_tag=nightly" >> "$GITHUB_OUTPUT"
             echo "release_title=Nightly (${SHORT_SHA})" >> "$GITHUB_OUTPUT"
           fi
