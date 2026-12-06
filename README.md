@@ -6,4 +6,4 @@ WIP...
 
 [Prerelease download](https://github.com/xhofe/navidog/releases/tag/nightly)
 
-![screenshot](https://i.ibb.co/n8DxB3S7/file-623701cd07aa99b5b441b23c3fb55664.webp)
+![screenshot](https://i.ibb.co/Z65GvM8g/image.webp)
