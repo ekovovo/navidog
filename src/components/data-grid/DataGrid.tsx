@@ -296,11 +296,20 @@ export function DataGrid(props: DataGridProps) {
       rowIndex: rowIdx,
       columns: props.columns,
       values: snap.values,
+      texts: snap.texts,
       originalValues: snap.originalValues ?? undefined,
       dirtyColumns: new Set<number>(snap.dirtyColumns),
       editable: Boolean(props.editable) && !snap.deleted,
       onEditCell: (colIdx, val) => {
         const stats = nativeApi.setDatasetCell(dsId, rowIdx, colIdx, val);
+        props.onDatasetMutated?.({
+          rev: stats.rev,
+          rowCount: stats.rowCount,
+          pendingChanges: stats.pendingChanges,
+        });
+      },
+      onEditText: (colIdx, text) => {
+        const stats = nativeApi.setDatasetCellInput(dsId, rowIdx, colIdx, text);
         props.onDatasetMutated?.({
           rev: stats.rev,
           rowCount: stats.rowCount,

@@ -32,6 +32,9 @@ pub struct DatasetStats {
 pub struct DatasetRowSnapshot {
     pub row_index: usize,
     pub values: Vec<CellValue>,
+    /// Exact edit text for each cell. Integers stay decimal strings so the
+    /// inspector does not round them through JavaScript numbers.
+    pub texts: Vec<String>,
     pub original_values: Option<Vec<CellValue>>,
     pub dirty_columns: Vec<usize>,
     pub deleted: bool,
@@ -638,6 +641,9 @@ impl GridDataset {
         let values: Vec<CellValue> = (0..col_count)
             .map(|c| self.cell(row, c).cloned().unwrap_or(CellValue::Null))
             .collect();
+        let texts: Vec<String> = (0..col_count)
+            .map(|c| self.cell_edit_text(row, c))
+            .collect();
         let original_values = self.base_rows.get(row).cloned();
         let dirty_columns = if row < self.base_rows.len() {
             (0..col_count)
@@ -649,6 +655,7 @@ impl GridDataset {
         Some(DatasetRowSnapshot {
             row_index: row,
             values,
+            texts,
             original_values,
             dirty_columns,
             deleted: self.is_row_deleted(row),
@@ -701,6 +708,12 @@ pub fn parse_cell_from_input(
                     }
                     if trimmed.eq_ignore_ascii_case("false") || trimmed == "0" {
                         return CellValue::Bool(false);
+                    }
+                } else if lower.contains("unsigned")
+                    && (lower.contains("int") || lower.contains("serial"))
+                {
+                    if let Ok(v) = trimmed.parse::<u64>() {
+                        return CellValue::Uint(v);
                     }
                 } else if lower.contains("int") || lower.contains("serial") {
                     if let Ok(v) = trimmed.parse::<i64>() {
@@ -856,6 +869,42 @@ mod tests {
         assert!(ds.discard_changes());
         assert_eq!(ds.row_count(), 2);
         assert_eq!(ds.pending_change_count(), 0);
+    }
+
+    #[test]
+    fn row_snapshot_and_edit_keep_uint_above_js_safe_integer() {
+        let cols = vec![ResultColumn {
+            name: "id".into(),
+            data_type: "bigint unsigned".into(),
+            primary_key: true,
+            foreign_key: false,
+            nullable: false,
+            comment: None,
+        }];
+        let mut ds = GridDataset::new(
+            cols,
+            vec![vec![CellValue::Uint(u64::MAX)], vec![CellValue::Null]],
+        );
+        let snap = ds.row_snapshot(0).unwrap();
+        assert_eq!(snap.texts, vec!["18446744073709551615".to_string()]);
+        assert_eq!(snap.values[0], CellValue::Uint(u64::MAX));
+
+        assert!(ds.set_cell_from_input(0, 0, "18446744073709551614"));
+        assert_eq!(ds.cell(0, 0), Some(&CellValue::Uint(u64::MAX - 1)));
+        assert!(ds.set_cell_from_input(1, 0, "18446744073709551615"));
+        assert_eq!(ds.cell(1, 0), Some(&CellValue::Uint(u64::MAX)));
+    }
+
+    #[test]
+    fn parses_unsigned_bigint_above_i64_max_as_uint() {
+        assert_eq!(
+            parse_cell_from_input(
+                "18446744073709551615",
+                Some(&CellValue::Null),
+                Some("bigint unsigned")
+            ),
+            CellValue::Uint(u64::MAX)
+        );
     }
 
     #[test]

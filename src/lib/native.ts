@@ -268,6 +268,8 @@ export interface DatasetCellDetail {
 export interface DatasetRowSnapshot {
   rowIndex: number;
   values: CellValue[];
+  /** Exact edit text. Integers are decimal strings, not JavaScript numbers. */
+  texts: string[];
   originalValues?: CellValue[] | null;
   dirtyColumns: number[];
   deleted: boolean;

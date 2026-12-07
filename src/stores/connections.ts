@@ -133,10 +133,13 @@ export interface RowDetailTarget {
   rowIndex: number;
   columns: ResultColumn[];
   values: CellValue[];
+  /** Exact edit text parallel to `values`. */
+  texts: string[];
   originalValues?: CellValue[];
   dirtyColumns: ReadonlySet<number>;
   editable: boolean;
   onEditCell: (colIndex: number, value: CellValue) => void;
+  onEditText: (colIndex: number, text: string) => void;
 }
 
 export const inspectorTarget = signal<InspectorTarget | null>(null);

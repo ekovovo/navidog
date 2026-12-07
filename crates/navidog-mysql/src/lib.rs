@@ -201,6 +201,86 @@ fn mysql_sql_type(ty: ColumnType, flags: ColumnFlags, charset: u16) -> String {
     }
 }
 
+fn text_or_bytes(bytes: Vec<u8>) -> CellValue {
+    match String::from_utf8(bytes) {
+        Ok(text) => CellValue::Text(text),
+        Err(err) => CellValue::Bytes(err.into_bytes()),
+    }
+}
+
+/// Text-protocol integers arrive as ASCII. `BIGINT UNSIGNED` fits in `u64`.
+fn integer_text_cell(bytes: Vec<u8>, unsigned: bool) -> CellValue {
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => return CellValue::Bytes(err.into_bytes()),
+    };
+    if unsigned {
+        if let Ok(value) = text.parse::<u64>() {
+            return CellValue::Uint(value);
+        }
+    } else if let Ok(value) = text.parse::<i64>() {
+        return CellValue::Int(value);
+    }
+    CellValue::Text(text)
+}
+
+fn float_text_cell(bytes: Vec<u8>) -> CellValue {
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => return CellValue::Bytes(err.into_bytes()),
+    };
+    text.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .map(CellValue::Float)
+        .unwrap_or(CellValue::Text(text))
+}
+
+/// Decodes a text-protocol `Value::Bytes` using the column type.
+///
+/// Non-string columns report charset 63 (`binary`) even when the payload is an
+/// ASCII number or timestamp. Only real binary string/blob types stay as bytes.
+fn mysql_bytes_to_cell(bytes: Vec<u8>, col: Option<&Column>) -> CellValue {
+    let Some(col) = col else {
+        return text_or_bytes(bytes);
+    };
+    use ColumnType::*;
+    match col.column_type() {
+        MYSQL_TYPE_BIT => {
+            if !bytes.is_empty() && bytes.len() <= 8 {
+                let value = bytes
+                    .iter()
+                    .fold(0u64, |acc, &byte| (acc << 8) | u64::from(byte));
+                return CellValue::Uint(value);
+            }
+            CellValue::Bytes(bytes)
+        }
+        MYSQL_TYPE_JSON => match String::from_utf8(bytes) {
+            Ok(text) => CellValue::Json(text),
+            Err(err) => CellValue::Bytes(err.into_bytes()),
+        },
+        MYSQL_TYPE_GEOMETRY => CellValue::Bytes(bytes),
+        MYSQL_TYPE_TINY | MYSQL_TYPE_SHORT | MYSQL_TYPE_INT24 | MYSQL_TYPE_LONG
+        | MYSQL_TYPE_LONGLONG | MYSQL_TYPE_YEAR => {
+            integer_text_cell(bytes, col.flags().contains(ColumnFlags::UNSIGNED_FLAG))
+        }
+        MYSQL_TYPE_FLOAT | MYSQL_TYPE_DOUBLE => float_text_cell(bytes),
+        MYSQL_TYPE_VARCHAR
+        | MYSQL_TYPE_VAR_STRING
+        | MYSQL_TYPE_STRING
+        | MYSQL_TYPE_TINY_BLOB
+        | MYSQL_TYPE_BLOB
+        | MYSQL_TYPE_MEDIUM_BLOB
+        | MYSQL_TYPE_LONG_BLOB
+            if col.character_set() == 63 =>
+        {
+            CellValue::Bytes(bytes)
+        }
+        // Decimal and temporal types are already formatted by the server.
+        _ => text_or_bytes(bytes),
+    }
+}
+
 fn mysql_value_to_cell(v: Value, col: Option<&Column>) -> CellValue {
     match v {
         Value::NULL => CellValue::Null,
@@ -208,32 +288,7 @@ fn mysql_value_to_cell(v: Value, col: Option<&Column>) -> CellValue {
         Value::UInt(u) => CellValue::Uint(u),
         Value::Float(f) => CellValue::Float(f64::from(f)),
         Value::Double(d) => CellValue::Float(d),
-        Value::Bytes(b) => {
-            if let Some(c) = col {
-                match c.column_type() {
-                    ColumnType::MYSQL_TYPE_BIT => {
-                        if !b.is_empty() && b.len() <= 8 {
-                            let val = b.iter().fold(0u64, |acc, &byte| (acc << 8) | u64::from(byte));
-                            return CellValue::Uint(val);
-                        }
-                        return CellValue::Bytes(b);
-                    }
-                    ColumnType::MYSQL_TYPE_JSON => {
-                        return match String::from_utf8(b) {
-                            Ok(s) => CellValue::Json(s),
-                            Err(e) => CellValue::Bytes(e.into_bytes()),
-                        };
-                    }
-                    ColumnType::MYSQL_TYPE_GEOMETRY => return CellValue::Bytes(b),
-                    _ if c.character_set() == 63 => return CellValue::Bytes(b),
-                    _ => {}
-                }
-            }
-            match String::from_utf8(b) {
-                Ok(s) => CellValue::Text(s),
-                Err(e) => CellValue::Bytes(e.into_bytes()),
-            }
-        }
+        Value::Bytes(b) => mysql_bytes_to_cell(b, col),
         Value::Date(y, m, d, hh, mm, ss, us) => {
             if hh == 0 && mm == 0 && ss == 0 && us == 0 {
                 CellValue::Text(format!("{y:04}-{m:02}-{d:02}"))
@@ -1041,6 +1096,57 @@ impl Session for MySqlSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_protocol_numeric_and_temporal_values_are_not_hex_bytes() {
+        let unsigned = Column::new(ColumnType::MYSQL_TYPE_LONGLONG)
+            .with_character_set(63)
+            .with_flags(ColumnFlags::UNSIGNED_FLAG);
+        assert_eq!(
+            mysql_value_to_cell(Value::Bytes(b"4596".to_vec()), Some(&unsigned)),
+            CellValue::Uint(4596)
+        );
+        assert_eq!(
+            mysql_value_to_cell(
+                Value::Bytes(b"18446744073709551615".to_vec()),
+                Some(&unsigned)
+            ),
+            CellValue::Uint(u64::MAX)
+        );
+
+        let signed = Column::new(ColumnType::MYSQL_TYPE_LONGLONG).with_character_set(63);
+        assert_eq!(
+            mysql_value_to_cell(Value::Bytes(b"-12".to_vec()), Some(&signed)),
+            CellValue::Int(-12)
+        );
+
+        let decimal = Column::new(ColumnType::MYSQL_TYPE_NEWDECIMAL).with_character_set(63);
+        assert_eq!(
+            mysql_value_to_cell(Value::Bytes(b"10.50".to_vec()), Some(&decimal)),
+            CellValue::Text("10.50".into())
+        );
+
+        let datetime = Column::new(ColumnType::MYSQL_TYPE_DATETIME).with_character_set(63);
+        assert_eq!(
+            mysql_value_to_cell(
+                Value::Bytes(b"2026-12-07 23:04:00".to_vec()),
+                Some(&datetime)
+            ),
+            CellValue::Text("2026-12-07 23:04:00".into())
+        );
+
+        let varbinary = Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_character_set(63);
+        assert_eq!(
+            mysql_value_to_cell(Value::Bytes(vec![0x00, 0xFF]), Some(&varbinary)),
+            CellValue::Bytes(vec![0x00, 0xFF])
+        );
+
+        let varchar = Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_character_set(45);
+        assert_eq!(
+            mysql_value_to_cell(Value::Bytes(b"hello".to_vec()), Some(&varchar)),
+            CellValue::Text("hello".into())
+        );
+    }
 
     #[test]
     fn splits_mysql_script_respecting_backticks_and_quotes() {

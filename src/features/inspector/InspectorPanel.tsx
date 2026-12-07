@@ -13,8 +13,8 @@ import {
   TextInput,
   type IconName,
 } from "../../components";
-import { classifyColumnType, parseInlineValue } from "../../components/data-grid/gridUtils";
-import { formatCellDisplay, type CellValue, type ResultColumn } from "../../lib/native";
+import { classifyColumnType } from "../../components/data-grid/gridUtils";
+import { type CellValue, type ResultColumn } from "../../lib/native";
 import {
   connectedStatus,
   getConnectionById,
@@ -151,10 +151,11 @@ export function InspectorPanel() {
                           rowKey={`${detail().tabId}:${detail().rowIndex}`}
                           column={col()}
                           cell={detail().values[idx()]}
-                          originalCell={detail().originalValues?.[idx()]}
+                          text={detail().texts[idx()] ?? ""}
                           dirty={detail().dirtyColumns.has(idx())}
                           editable={detail().editable}
-                          onEdit={(val) => detail().onEditCell(idx(), val)}
+                          onEditText={(text) => detail().onEditText(idx(), text)}
+                          onSetNull={() => detail().onEditCell(idx(), { type: "null" })}
                         />
                       )}
                     </Each>
@@ -382,14 +383,15 @@ function RowDetailField(props: {
   rowKey: string;
   column: ResultColumn;
   cell: CellValue | undefined;
-  originalCell: CellValue | undefined;
+  text: string;
   dirty: boolean;
   editable: boolean;
-  onEdit: (value: CellValue) => void;
+  onEditText: (text: string) => void;
+  onSetNull: () => void;
 }) {
   const isNull = () => !props.cell || props.cell.type === "null";
   const isBytes = () => props.cell?.type === "bytes";
-  const cellDisplay = () => (isNull() ? "" : formatCellDisplay(props.cell!));
+  const cellDisplay = () => (isNull() ? "" : props.text);
   const typeVis = () => classifyColumnType(props.column.dataType);
   const draft = signal(cellDisplay());
   let lastRowKey = props.rowKey;
@@ -464,7 +466,7 @@ function RowDetailField(props: {
             isNull() ? "italic text-muted-foreground/70" : "text-foreground"
           }`}
         >
-          {isNull() ? "NULL" : formatCellDisplay(props.cell!)}
+          {isNull() ? "NULL" : props.text}
         </Text>
       </If>
 
@@ -479,7 +481,7 @@ function RowDetailField(props: {
             accessibilityLabel={props.column.name}
             onChange={(val) => {
               draft.set(val);
-              props.onEdit(parseInlineValue(val, props.originalCell ?? props.cell));
+              props.onEditText(val);
             }}
             class="flex-1"
           />
@@ -490,7 +492,7 @@ function RowDetailField(props: {
               label="NULL"
               onPress={() => {
                 draft.set("");
-                props.onEdit({ type: "null" });
+                props.onSetNull();
               }}
             />
           </If>
