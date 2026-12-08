@@ -14,10 +14,15 @@ export function DockWorkspace(props: DockWorkspaceProps) {
     "dropIndicatorClass",
     "handleClass",
     "dockClass",
+    "compact",
   ]);
   return (
     <BaseDockArea
       {...rest}
+      // Keep the desktop center DockArea out of mobile compact mode (<600pt):
+      // switching between compact_view and regular_view during startup/resize
+      // reparents renderPanel holders and drops press events on macOS.
+      compact={own.compact ?? false}
       class={`flex-1 bg-background ${own.class ?? ""}`}
       groupClass={`flex-1 bg-background ${own.groupClass ?? ""}`}
       tabBarClass={`h-[34px] flex-row items-center border-b border-hairline bg-surface-subtle/80 px-2 gap-1 ${

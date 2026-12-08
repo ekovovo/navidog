@@ -91,8 +91,8 @@ pub(crate) struct State {
     pub(crate) selection: Selection,
     /// The row and column a context menu was asked for.
     pub(crate) active: Option<(Option<usize>, Option<usize>)>,
-    /// The width of a digit in the font, for the row header's width.
-    digit: Option<(String, f32)>,
+    /// The width of a digit in the font, cached by `(font_family, font_size_px)`.
+    digit: Option<(Option<SharedString>, f32, f32)>,
     reported_rows: Option<Range<usize>>,
     reported_cols: Option<Range<usize>>,
     /// The row count `onLoadMore` fired for last.
@@ -270,7 +270,7 @@ impl Dt {
             props,
             cx,
             st: Rc::new(RefCell::new(State {
-                columns: Columns::default(),
+                columns: Columns::new(Vec::new()),
                 defs: Vec::new(),
                 selection: Selection::None,
                 active: None,
@@ -455,6 +455,9 @@ impl Dt {
         effect(move || {
             let defs = dt.props.columns.with(Clone::clone);
             untracked(|| {
+                if dt.st.borrow().defs == defs {
+                    return;
+                }
                 let specs: Vec<Spec> = defs.iter().map(spec_of).collect();
                 {
                     let mut st = dt.st.borrow_mut();
@@ -721,10 +724,7 @@ impl Dt {
         };
         let orig_col = self.data_col_index(def);
         ds.read()
-            .map(|g| {
-                let (_, is_null, is_dirty) = g.cell_display(row, orig_col);
-                (is_null, is_dirty)
-            })
+            .map(|g| g.cell_flags(row, orig_col))
             .unwrap_or((false, false))
     }
 
@@ -851,16 +851,26 @@ impl Dt {
             return 0.0;
         }
         let digits = self.row_count().max(1).ilog10() as usize + 1;
-        let css = self.font_css();
-        let digit = {
-            let mut st = self.st.borrow_mut();
+        let size = self.props.font_size.get().0;
+        let cached = self.props.font_family.with(|fam| {
+            let st = self.st.borrow();
             match &st.digit {
-                Some((c, w)) if *c == css => *w,
-                _ => {
-                    let w = measure_text(&css, "0000000000").0 / 10.0;
-                    st.digit = Some((css, w));
-                    w
+                Some((cached_fam, cached_size, w))
+                    if *cached_size == size && cached_fam.as_deref() == fam.as_deref() =>
+                {
+                    Some(*w)
                 }
+                _ => None,
+            }
+        });
+        let digit = match cached {
+            Some(w) => w,
+            None => {
+                let css = self.font_css();
+                let w = measure_text(&css, "0000000000").0 / 10.0;
+                let fam = self.props.font_family.get();
+                self.st.borrow_mut().digit = Some((fam, size, w));
+                w
             }
         };
         (digit * digits as f32).max(40.0)

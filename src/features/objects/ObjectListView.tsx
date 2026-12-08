@@ -17,6 +17,7 @@ import {
   Tabs,
 } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
+import { createDebouncedSearch } from "../../lib/debounce";
 import { type ObjectKind, type ObjectSummary, nativeApi } from "../../lib/native";
 import {
   activeConnectionId,
@@ -42,7 +43,8 @@ export interface ObjectListViewProps {
 
 export function ObjectListView(props: ObjectListViewProps) {
   const localKind = signal<ObjectKind>(props.tab.objectKind ?? "table");
-  const filter = signal("");
+  const { value: filter, debounced: debouncedFilter, set: setFilterDebounced } =
+    createDebouncedSearch(100);
   const selectedName = signal<string | null>(null);
   const busy = signal(false);
   const errorMsg = signal<string | null>(null);
@@ -84,7 +86,7 @@ export function ObjectListView(props: ObjectListViewProps) {
   const items = (): ObjectSummary[] => {
     const raw =
       objectsByScope()[scopeKey(connId(), db(), schema(), kind())] ?? [];
-    const q = filter().trim().toLowerCase();
+    const q = debouncedFilter().trim().toLowerCase();
     return q ? raw.filter((o) => o.name.toLowerCase().includes(q)) : raw;
   };
 
@@ -256,7 +258,7 @@ export function ObjectListView(props: ObjectListViewProps) {
           <View class="w-56">
             <SearchInput
               value={filter()}
-              onChange={(v) => filter.set(v)}
+              onChange={setFilterDebounced}
               placeholder={t("common.search")}
             />
           </View>
@@ -314,7 +316,7 @@ export function ObjectListView(props: ObjectListViewProps) {
             <View class="w-48">
               <SearchInput
                 value={filter()}
-                onChange={(v) => filter.set(v)}
+                onChange={setFilterDebounced}
                 placeholder={t("common.search")}
               />
             </View>

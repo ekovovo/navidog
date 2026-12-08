@@ -150,16 +150,30 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
     void loadExisting(props.tab.objectName);
   }
 
+  // Memoize native diffTable by `(beforeMeta, draft)` reference identity so multiple UI readers
+  // in a single render share one native diff call instead of repeating ~6x per edit.
+  let cachedBefore: TableMetadata | null | undefined = undefined;
+  let cachedDraft: TableDraft | undefined = undefined;
+  let cachedPlan: SchemaDiffPlan = { statements: [], requiresRebuild: false, warnings: [] };
+
   const diffPlan = (): SchemaDiffPlan => {
+    const before = beforeMeta();
+    const cur = draft();
+    if (before === cachedBefore && cur === cachedDraft) {
+      return cachedPlan;
+    }
+    cachedBefore = before;
+    cachedDraft = cur;
     try {
-      return nativeApi.diffTable(beforeMeta(), draft());
+      cachedPlan = nativeApi.diffTable(before, cur);
     } catch (err) {
-      return {
+      cachedPlan = {
         statements: [],
         requiresRebuild: false,
         warnings: [err instanceof Error ? err.message : String(err)],
       };
     }
+    return cachedPlan;
   };
 
   const hasChanges = () => diffPlan().statements.length > 0;

@@ -113,13 +113,13 @@ impl Columns {
     ) -> Columns {
         let mut next = Columns::new(specs);
         next.room = self.room;
-        for (new, spec) in next.specs.clone().iter().enumerate() {
+        for new in 0..next.specs.len() {
             if let Some(old) = old_of(new).filter(|&old| old < self.bases.len()) {
                 next.fitted[new] = self.fitted[old];
                 // A width the user dragged survives; a width the app changed
                 // (its own spec differs) wins.
-                if self.specs[old].width == spec.width {
-                    next.bases[new] = clamp(spec, self.bases[old]);
+                if self.specs[old].width == next.specs[new].width {
+                    next.bases[new] = clamp(&next.specs[new], self.bases[old]);
                     next.settled[new] = self.settled[old];
                 }
             }

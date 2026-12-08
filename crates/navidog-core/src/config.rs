@@ -264,12 +264,33 @@ impl ConfigStore {
         self.write_json("snippets.json", &snippets)
     }
 
+    fn write_json_compact<T: Serialize>(&self, filename: &str, value: &T) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let path = self.root.join(filename);
+        let tmp = self.root.join(format!(".{filename}.tmp"));
+        let raw = serde_json::to_vec(value)?;
+        fs::write(&tmp, raw)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
     pub fn clear_history(&self) -> Result<()> {
-        self.write_json::<Vec<SqlHistoryEntry>>("sql_history.json", &Vec::new())
+        self.write_json_compact::<Vec<SqlHistoryEntry>>("sql_history.json", &Vec::new())
     }
 
     pub fn load_history(&self) -> Result<Vec<SqlHistoryEntry>> {
-        self.read_json("sql_history.json")
+        let mut items: Vec<SqlHistoryEntry> = self.read_json("sql_history.json")?;
+        for item in &mut items {
+            if item.sql.len() > crate::history::MAX_HISTORY_SQL_BYTES {
+                let sql = std::mem::take(&mut item.sql);
+                item.sql = crate::history::truncate_history_sql(sql);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn save_history(&self, items: &[SqlHistoryEntry]) -> Result<()> {
+        self.write_json_compact("sql_history.json", &items)
     }
 
     pub fn append_history(&self, entry: SqlHistoryEntry, max_entries: usize) -> Result<()> {
@@ -278,7 +299,7 @@ impl ConfigStore {
         if items.len() > max_entries {
             items.truncate(max_entries);
         }
-        self.write_json("sql_history.json", &items)
+        self.save_history(&items)
     }
 }
 
@@ -307,6 +328,34 @@ mod tests {
 
         let after_delete = store.delete_connection(&conn.id).unwrap();
         assert!(after_delete.is_empty());
+
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn truncates_oversized_history_sql_and_roundtrips_compact_json() {
+        use crate::history::MAX_HISTORY_SQL_BYTES;
+
+        let store = temp_store();
+        let huge = "SELECT 1; ".repeat(10_000);
+        assert!(huge.len() > MAX_HISTORY_SQL_BYTES);
+        let entry = SqlHistoryEntry::success("c1", "Local", None, Dialect::Sqlite, huge, 5, Some(1));
+        assert!(entry.sql.len() <= MAX_HISTORY_SQL_BYTES);
+        assert!(entry.sql.ends_with("-- [truncated]"));
+
+        store.append_history(entry.clone(), 500).unwrap();
+        let loaded = store.load_history().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].sql, entry.sql);
+
+        // Legacy untruncated entries already on disk must also be bounded on load.
+        let mut legacy = entry;
+        legacy.sql = "SELECT 2; ".repeat(10_000);
+        store.save_history(&[legacy]).unwrap();
+        let bounded = store.load_history().unwrap();
+        assert_eq!(bounded.len(), 1);
+        assert!(bounded[0].sql.len() <= MAX_HISTORY_SQL_BYTES);
+        assert!(bounded[0].sql.ends_with("-- [truncated]"));
 
         let _ = fs::remove_dir_all(store.root());
     }

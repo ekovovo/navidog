@@ -33,17 +33,20 @@ impl CellValue {
             CellValue::Float(v) => Cow::Owned(v.to_string()),
             CellValue::Text(s) | CellValue::Json(s) => Cow::Borrowed(s.as_str()),
             CellValue::Bytes(bytes) => {
-                let preview: String = bytes
-                    .iter()
-                    .take(24)
-                    .map(|b| format!("{b:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if bytes.len() > 24 {
-                    Cow::Owned(format!("0x{preview}… ({} B)", bytes.len()))
-                } else {
-                    Cow::Owned(format!("0x{preview}"))
+                use std::fmt::Write as _;
+                let preview_len = bytes.len().min(24);
+                let mut out = String::with_capacity(2 + preview_len * 3 + 20);
+                out.push_str("0x");
+                for (i, b) in bytes[..preview_len].iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    let _ = write!(out, "{b:02X}");
                 }
+                if bytes.len() > 24 {
+                    let _ = write!(out, "… ({} B)", bytes.len());
+                }
+                Cow::Owned(out)
             }
         }
     }

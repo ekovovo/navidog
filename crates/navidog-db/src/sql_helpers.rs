@@ -46,11 +46,24 @@ pub fn format_cell_sql(dialect: Dialect, value: &CellValue) -> String {
         }
         CellValue::Text(s) | CellValue::Json(s) => quote_string(s),
         CellValue::Bytes(bytes) => {
-            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            use std::fmt::Write as _;
+            let extra = match dialect {
+                Dialect::Postgres => 11, // '\x'::bytea
+                Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => 3, // X''
+            };
+            let mut out = String::with_capacity(bytes.len() * 2 + extra);
             match dialect {
-                Dialect::Postgres => format!("'\\x{hex}'::bytea"),
-                Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => format!("X'{hex}'"),
+                Dialect::Postgres => out.push_str("'\\x"),
+                Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => out.push_str("X'"),
             }
+            for &b in bytes {
+                let _ = write!(out, "{b:02X}");
+            }
+            match dialect {
+                Dialect::Postgres => out.push_str("'::bytea"),
+                Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => out.push('\''),
+            }
+            out
         }
     }
 }

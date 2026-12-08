@@ -371,11 +371,23 @@ impl Session for SqliteSession {
     }
 
     async fn read_page(&self, req: &TableReadRequest) -> Result<PageResult> {
+        self.read_page_with_meta(req, None).await
+    }
+
+    async fn read_page_with_meta(
+        &self,
+        req: &TableReadRequest,
+        cached_meta: Option<&TableMetadata>,
+    ) -> Result<PageResult> {
         let req = req.clone();
+        let cached_meta = cached_meta.cloned();
         self.with_conn(move |conn| {
             let start = Instant::now();
             let sc = req.schema.as_deref().or(req.database.as_deref());
-            let meta = describe_table_sync(conn, sc, &req.table).ok();
+            let meta = match cached_meta {
+                Some(m) => Some(m),
+                None => describe_table_sync(conn, sc, &req.table).ok(),
+            };
             let fk_cols: std::collections::HashSet<String> = meta
                 .as_ref()
                 .map(|m| {

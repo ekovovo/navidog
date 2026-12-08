@@ -20,6 +20,24 @@ pub struct SqlHistoryEntry {
     pub error: Option<String>,
 }
 
+/// Maximum SQL byte length persisted per history entry to keep `sql_history.json` bounded.
+pub const MAX_HISTORY_SQL_BYTES: usize = 64 * 1024;
+const HISTORY_TRUNCATION_SUFFIX: &str = "\n-- [truncated]";
+
+pub(crate) fn truncate_history_sql(sql: String) -> String {
+    if sql.len() <= MAX_HISTORY_SQL_BYTES {
+        return sql;
+    }
+    let mut end = MAX_HISTORY_SQL_BYTES.saturating_sub(HISTORY_TRUNCATION_SUFFIX.len());
+    while end > 0 && !sql.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + HISTORY_TRUNCATION_SUFFIX.len());
+    out.push_str(&sql[..end]);
+    out.push_str(HISTORY_TRUNCATION_SUFFIX);
+    out
+}
+
 impl SqlHistoryEntry {
     pub fn success(
         connection_id: impl Into<String>,
@@ -36,7 +54,7 @@ impl SqlHistoryEntry {
             connection_name: connection_name.into(),
             database,
             dialect,
-            sql: sql.into(),
+            sql: truncate_history_sql(sql.into()),
             executed_at: Utc::now(),
             elapsed_ms,
             rows_affected,
@@ -59,7 +77,7 @@ impl SqlHistoryEntry {
             connection_name: connection_name.into(),
             database,
             dialect,
-            sql: sql.into(),
+            sql: truncate_history_sql(sql.into()),
             executed_at: Utc::now(),
             elapsed_ms,
             rows_affected: None,

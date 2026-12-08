@@ -28,3 +28,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 url = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

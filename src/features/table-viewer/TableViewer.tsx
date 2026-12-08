@@ -23,6 +23,7 @@ import { connectedStatus, connections } from "../../stores/connections";
 import { settings } from "../../stores/settings";
 import {
   activeTabId,
+  isWorkspaceTabVisible,
   openWorkspaceTab,
   statusInfo,
   updateWorkspaceTab,
@@ -55,6 +56,38 @@ function tryPrettyJson(text: string): { formatted: string; valid: boolean } {
 }
 
 /**
+ * Bounded LRU registry of mounted TableViewer native datasets.
+ * Caps resident clean background datasets to `MAX_LIVE_TABLE_DATASETS` so opening many
+ * table tabs does not accumulate gigabytes in Rust memory. Tabs with pending edits are
+ * never evicted; evicted clean tabs seamlessly reload their exact page/sorts/filters on focus.
+ */
+const MAX_LIVE_TABLE_DATASETS = 4;
+interface LiveTableEntry {
+  tabId: string;
+  canEvict: () => boolean;
+  evict: () => void;
+}
+const liveTableDatasets = new Map<string, LiveTableEntry>();
+
+function touchLiveTableDataset(entry: LiveTableEntry): void {
+  liveTableDatasets.delete(entry.tabId);
+  liveTableDatasets.set(entry.tabId, entry);
+  if (liveTableDatasets.size <= MAX_LIVE_TABLE_DATASETS) return;
+  for (const [id, candidate] of liveTableDatasets) {
+    if (liveTableDatasets.size <= MAX_LIVE_TABLE_DATASETS) break;
+    if (id === entry.tabId) continue;
+    if (candidate.canEvict()) {
+      liveTableDatasets.delete(id);
+      candidate.evict();
+    }
+  }
+}
+
+function unregisterLiveTableDataset(tabId: string): void {
+  liveTableDatasets.delete(tabId);
+}
+
+/**
  * Full database table viewer backed by an in-process Rust `GridDataset` with pagination,
  * multi-column sorting, hybrid raw WHERE + visual filter wizard, staged transactional
  * editing with SQL preview, and on-demand JSON/Hex value drawer.
@@ -83,14 +116,45 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
   // Track latest dataset ID and closure state in plain variables so reload/unmount
   // always disposes prior or late-arriving native memory.
   let activeDatasetId: number | null = null;
+  let loadedDatabase: string | null = null;
+  let lastPageMeta: PageResult | null = null;
   let loadSeq = 0;
   let closed = false;
+  let needsLoad = true;
+  let lastQuerySig = "";
+
+  const updateActiveStatus = (rowCount: number, elapsedMs: number, pending: number) => {
+    if (activeTabId() !== props.tab.id) return;
+    statusInfo.update((prev) =>
+      prev.rowCount === rowCount &&
+      prev.elapsedMs === elapsedMs &&
+      prev.pendingChanges === pending
+        ? prev
+        : { ...prev, rowCount, elapsedMs, pendingChanges: pending },
+    );
+  };
 
   const disposeActiveDataset = () => {
+    unregisterLiveTableDataset(props.tab.id);
     if (activeDatasetId !== null) {
       nativeApi.disposeDataset(activeDatasetId);
       activeDatasetId = null;
+      loadedDatabase = null;
     }
+  };
+
+  const evictBackgroundDataset = () => {
+    if (closed || activeDatasetId === null) return;
+    loadSeq++;
+    const prevId = activeDatasetId;
+    activeDatasetId = null;
+    loadedDatabase = null;
+    lastPageMeta = null;
+    needsLoad = true;
+    pageData.set(null);
+    currentRowCount.set(0);
+    datasetRev.update((v) => v + 1);
+    nativeApi.disposeDataset(prevId);
   };
 
   cleanup(() => {
@@ -133,8 +197,9 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     loading.set(true);
     errorMsg.set(null);
     try {
+      const targetDb = props.tab.database ?? c.database ?? null;
       const res = await nativeApi.readPage(c.id, {
-        database: props.tab.database ?? c.database ?? null,
+        database: targetDb,
         schema: props.tab.schema ?? null,
         table: tableName(),
         page: Math.max(0, page() - 1),
@@ -150,6 +215,9 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       }
       const prevId = activeDatasetId;
       activeDatasetId = res.datasetId;
+      loadedDatabase = targetDb;
+      lastPageMeta = res;
+      needsLoad = false;
       pageData.set(res);
       datasetRev.set(1);
       currentRowCount.set(res.rowCount);
@@ -157,12 +225,15 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       if (prevId !== null && prevId !== res.datasetId) {
         nativeApi.disposeDataset(prevId);
       }
-      statusInfo.update((prev) => ({
-        ...prev,
-        rowCount: res.totalRows ?? res.rowCount,
-        elapsedMs: res.elapsedMs,
-        pendingChanges: 0,
-      }));
+      touchLiveTableDataset({
+        tabId: props.tab.id,
+        canEvict: () =>
+          !isWorkspaceTabVisible(props.tab.id) &&
+          pendingChangeCount() === 0 &&
+          !loading(),
+        evict: evictBackgroundDataset,
+      });
+      updateActiveStatus(res.totalRows ?? res.rowCount, res.elapsedMs, 0);
     } catch (err) {
       if (reqSeq === loadSeq) {
         errorMsg.set(err instanceof Error ? err.message : String(err));
@@ -172,15 +243,57 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     }
   };
 
-  // Trigger initial load and reload when connection opens or query parameters change
+  // Trigger initial load and reload only while this tab is visible; hidden background tabs
+  // mark themselves stale on reconnect/param changes and load immediately upon becoming visible.
   effect(() => {
-    if (!isConnected()) return;
-    void page();
-    void pageSize();
-    void sorts();
-    void appliedRawWhere();
-    void appliedFilters();
-    void loadPage();
+    const connected = isConnected();
+    const visible = isWorkspaceTabVisible(props.tab.id);
+    const resolvedDb = props.tab.database ?? conn()?.database ?? null;
+    const p = page();
+    const ps = pageSize();
+    const s = sorts();
+    const rw = appliedRawWhere();
+    const af = appliedFilters();
+    const fc = filterCombinator();
+    if (!connected) {
+      loadSeq++;
+      loading.set(false);
+      needsLoad = true;
+      return;
+    }
+    const sig = `${resolvedDb ?? ""}:${p}:${ps}:${rw}:${fc}:${JSON.stringify(s)}:${JSON.stringify(af)}`;
+    const dbDivergedWithPending =
+      activeDatasetId !== null && pendingChangeCount() > 0 && loadedDatabase !== resolvedDb;
+    if (sig !== lastQuerySig) {
+      lastQuerySig = sig;
+      needsLoad = true;
+      // Invalidate any in-flight request for the previous signature so a late response
+      // cannot overwrite a hidden or pending-edit tab with stale rows or clear `needsLoad`.
+      if (!visible || dbDivergedWithPending) {
+        loadSeq++;
+        loading.set(false);
+      }
+    }
+    if (!visible) return;
+    if (dbDivergedWithPending) return;
+    if (needsLoad || activeDatasetId === null) {
+      void loadPage();
+    } else if (lastPageMeta) {
+      // Tab switched back with a warm dataset: refresh LRU order and status bar.
+      touchLiveTableDataset({
+        tabId: props.tab.id,
+        canEvict: () =>
+          !isWorkspaceTabVisible(props.tab.id) &&
+          pendingChangeCount() === 0 &&
+          !loading(),
+        evict: evictBackgroundDataset,
+      });
+      updateActiveStatus(
+        lastPageMeta.totalRows ?? lastPageMeta.rowCount,
+        lastPageMeta.elapsedMs,
+        pendingChangeCount(),
+      );
+    }
   });
 
   // Keep workspace tab dirty flag and status bar synchronized (no-op guarded)
@@ -248,6 +361,13 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     const c = conn();
     const dsId = pageData()?.datasetId;
     if (!c || dsId == null || pendingChangeCount() === 0) return;
+    const currentDb = props.tab.database ?? c.database ?? null;
+    if (loadedDatabase !== currentDb) {
+      errorMsg.set(
+        `Connection default database changed (${loadedDatabase ?? "default"} -> ${currentDb ?? "default"}); discard or reconcile pending changes before applying.`,
+      );
+      return;
+    }
     applying.set(true);
     errorMsg.set(null);
     try {
@@ -255,7 +375,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         c.id,
         dsId,
         tableName(),
-        props.tab.database ?? c.database ?? null,
+        loadedDatabase,
         props.tab.schema ?? null,
       );
       if (closed) return;

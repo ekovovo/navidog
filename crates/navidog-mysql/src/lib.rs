@@ -694,11 +694,26 @@ impl Session for MySqlSession {
     }
 
     async fn read_page(&self, req: &TableReadRequest) -> Result<PageResult> {
+        self.read_page_with_meta(req, None).await
+    }
+
+    async fn read_page_with_meta(
+        &self,
+        req: &TableReadRequest,
+        cached_meta: Option<&TableMetadata>,
+    ) -> Result<PageResult> {
         let start = Instant::now();
         let db = self
             .resolve_db(req.database.as_deref(), req.schema.as_deref())?
             .to_owned();
-        let meta = self.describe_table(Some(&db), None, &req.table).await.ok();
+        let owned_meta;
+        let meta = match cached_meta {
+            Some(m) => Some(m),
+            None => {
+                owned_meta = self.describe_table(Some(&db), None, &req.table).await.ok();
+                owned_meta.as_ref()
+            }
+        };
         let fk_cols: std::collections::HashSet<String> = meta
             .as_ref()
             .map(|m| {

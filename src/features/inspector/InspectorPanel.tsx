@@ -17,6 +17,7 @@ import { classifyColumnType } from "../../components/data-grid/gridUtils";
 import { type CellValue, type ResultColumn } from "../../lib/native";
 import {
   connectedStatus,
+  ensureInspectorDdlLoaded,
   getConnectionById,
   inspectorActiveTab,
   inspectorTarget,
@@ -55,6 +56,16 @@ export function InspectorPanel() {
     if (!target() && rowDetail()) return "row";
     return cur === "row" ? "general" : cur;
   };
+
+  // Fetch DDL lazily only when the user views the DDL tab.
+  effect(() => {
+    if (effectiveTab() !== "ddl") return;
+    const tItem = target();
+    if (!tItem || tItem.kind === "connection" || tItem.kind === "database") return;
+    if (!tItem.ddlLoaded && !tItem.ddlLoading && !tItem.ddlFailed) {
+      void ensureInspectorDdlLoaded();
+    }
+  });
 
   const tabItems = () => {
     const items: Array<{ id: InspectorTabId; label: string }> = [];
@@ -270,7 +281,7 @@ export function InspectorPanel() {
                         />
                       </View>
                     </View>
-                    <If when={Boolean(item().loading) && !item().ddl}>
+                    <If when={Boolean(item().loading || item().ddlLoading) && !item().ddl}>
                       <LoadingOverlay label={t("app.loading")} />
                     </If>
                     <If when={item().ddl}>
@@ -285,7 +296,7 @@ export function InspectorPanel() {
                         />
                       )}
                     </If>
-                    <If when={!item().loading && !item().ddl}>
+                    <If when={!item().loading && !item().ddlLoading && !item().ddl}>
                       <View class="flex-1 items-center justify-center px-4">
                         <Text class="text-xs text-muted-foreground">
                           {t("inspector.no_ddl")}

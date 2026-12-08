@@ -304,6 +304,21 @@ function collectPanelIds(node: DockNode): string[] {
   return node.children.flatMap(collectPanelIds);
 }
 
+function isPanelActiveInNode(node: DockNode, panelId: string): boolean {
+  if (node.type === "tabs") {
+    if (node.panels.length === 0) return false;
+    const idx = Math.max(0, Math.min(node.activeIndex ?? 0, node.panels.length - 1));
+    return node.panels[idx] === panelId;
+  }
+  return node.children.some((child) => isPanelActiveInNode(child, panelId));
+}
+
+/** Returns true if `tabId` is currently visible in any split tab group (or is the active tab). */
+export function isWorkspaceTabVisible(tabId: string): boolean {
+  if (activeTabId() === tabId) return true;
+  return isPanelActiveInNode(dockLayout().center, tabId);
+}
+
 /** Focuses the pinned Navicat-style Objects home tab and optionally switches its category. */
 export function focusObjectsTab(category?: ObjectCategoryKind): void {
   if (category) activeObjectCategory.set(category);

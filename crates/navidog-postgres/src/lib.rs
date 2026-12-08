@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -32,9 +32,108 @@ struct PgConnectSpec {
     ca_cert_path: Option<String>,
 }
 
+const MAX_CACHED_PG_CLIENTS: usize = 6;
+
 struct PgClientEntry {
     client: Arc<Client>,
     task: JoinHandle<()>,
+}
+
+/// Bounded LRU pool of per-database PostgreSQL clients.
+/// Uses a synchronous mutex (never held across `.await`) so `Drop` always aborts all tasks reliably.
+struct PgClientPool {
+    entries: HashMap<String, PgClientEntry>,
+    lru: VecDeque<String>,
+    max_clients: usize,
+}
+
+impl PgClientPool {
+    fn new(max_clients: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+            max_clients: max_clients.max(1),
+        }
+    }
+
+    fn touch(&mut self, db: &str) {
+        if let Some(pos) = self.lru.iter().position(|k| k == db) {
+            self.lru.remove(pos);
+        }
+        self.lru.push_back(db.to_owned());
+    }
+
+    fn get_live(&mut self, db: &str, protected_dbs: &HashSet<String>) -> Option<Arc<Client>> {
+        let is_live = self
+            .entries
+            .get(db)
+            .is_some_and(|e| !e.client.is_closed());
+        if is_live {
+            self.touch(db);
+            let client = self.entries.get(db).map(|e| Arc::clone(&e.client));
+            self.evict_excess(db, protected_dbs);
+            return client;
+        }
+        if let Some(dead) = self.entries.remove(db) {
+            dead.task.abort();
+            self.lru.retain(|k| k != db);
+        }
+        None
+    }
+
+    fn evict_excess(&mut self, keep_db: &str, protected_dbs: &HashSet<String>) {
+        while self.entries.len() > self.max_clients {
+            let victim_idx = self.lru.iter().position(|k| {
+                k != keep_db
+                    && !protected_dbs.contains(k.as_str())
+                    && self
+                        .entries
+                        .get(k)
+                        .is_some_and(|e| Arc::strong_count(&e.client) == 1)
+            });
+            let Some(idx) = victim_idx else {
+                break;
+            };
+            if let Some(victim_db) = self.lru.remove(idx)
+                && let Some(evicted) = self.entries.remove(&victim_db)
+            {
+                evicted.task.abort();
+            }
+        }
+    }
+
+    /// Inserts a newly established client unless another caller already raced and installed a live one.
+    /// Returns the winning `Arc<Client>` and aborts any evicted or duplicate connection task.
+    fn insert_or_reuse(
+        &mut self,
+        db: String,
+        entry: PgClientEntry,
+        protected_dbs: &HashSet<String>,
+    ) -> Arc<Client> {
+        if let Some(existing) = self.entries.get(&db)
+            && !existing.client.is_closed()
+        {
+            entry.task.abort();
+            let client = Arc::clone(&existing.client);
+            self.touch(&db);
+            self.evict_excess(&db, protected_dbs);
+            return client;
+        }
+        let client = Arc::clone(&entry.client);
+        if let Some(old) = self.entries.insert(db.clone(), entry) {
+            old.task.abort();
+        }
+        self.touch(&db);
+        self.evict_excess(&db, protected_dbs);
+        client
+    }
+
+    fn abort_all(&mut self) {
+        self.lru.clear();
+        for (_, entry) in self.entries.drain() {
+            entry.task.abort();
+        }
+    }
 }
 
 async fn connect_pg_client(spec: &PgConnectSpec, dbname: &str) -> Result<PgClientEntry> {
@@ -142,14 +241,18 @@ impl Driver for PostgresDriver {
         };
 
         let initial = connect_pg_client(&spec, &default_database).await?;
-        let mut clients = HashMap::new();
-        clients.insert(default_database.clone(), initial);
+        let mut pool = PgClientPool::new(MAX_CACHED_PG_CLIENTS);
+        let empty_protected = HashSet::new();
+        pool.insert_or_reuse(default_database.clone(), initial, &empty_protected);
 
         Ok(Box::new(PostgresSession {
             spec,
             default_database: default_database.clone(),
-            clients: Mutex::new(clients),
-            tx_database: Mutex::new(default_database),
+            clients: StdMutex::new(pool),
+            connect_gate: Mutex::new(()),
+            last_database: Mutex::new(default_database),
+            active_tx_dbs: StdMutex::new(HashSet::new()),
+            tx_gate: Mutex::new(()),
             _tunnel: tunnel,
         }))
     }
@@ -158,10 +261,20 @@ impl Driver for PostgresDriver {
 pub struct PostgresSession {
     spec: PgConnectSpec,
     default_database: String,
-    /// PostgreSQL connections are bound to a single database; cache one client per database
+    /// PostgreSQL connections are bound to a single database; LRU-cache clients per database
     /// while sharing the underlying SSH tunnel and TLS configuration.
-    clients: Mutex<HashMap<String, PgClientEntry>>,
-    tx_database: Mutex<String>,
+    clients: StdMutex<PgClientPool>,
+    /// Serializes concurrent cache-miss connects so parallel requests for the same database
+    /// reuse a single newly opened connection instead of racing.
+    connect_gate: Mutex<()>,
+    /// Most recently targeted database (used as default for `begin_tx`).
+    last_database: Mutex<String>,
+    /// Databases currently holding an open explicit transaction; protected from LRU eviction
+    /// independently of `last_database` so queries or transactions on other databases cannot unprotect them.
+    active_tx_dbs: StdMutex<HashSet<String>>,
+    /// Serializes transaction-control statements (`BEGIN`/`COMMIT`/`ROLLBACK`/`ABORT`) and their
+    /// `active_tx_dbs` state updates so overlapping calls cannot clear a newly opened transaction.
+    tx_gate: Mutex<()>,
     _tunnel: Option<SshTunnel>,
 }
 
@@ -173,34 +286,79 @@ impl PostgresSession {
             .unwrap_or(&self.default_database)
     }
 
+    async fn resolve_tx_target_db(&self) -> String {
+        let last_db = self.last_database.lock().await.clone();
+        let active = self
+            .active_tx_dbs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if active.contains(&last_db) {
+            return last_db;
+        }
+        if active.len() == 1
+            && let Some(only) = active.iter().next()
+        {
+            return only.clone();
+        }
+        last_db
+    }
+
     async fn client_for(&self, database: Option<&str>) -> Result<Arc<Client>> {
         let db = self.resolve_database(database).to_owned();
-        let guard = self.clients.lock().await;
-        if let Some(entry) = guard.get(&db)
-            && !entry.client.is_closed()
         {
-            return Ok(Arc::clone(&entry.client));
+            let protected = self
+                .active_tx_dbs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(client) = self
+                .clients
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_live(&db, &protected)
+            {
+                return Ok(client);
+            }
         }
-        // Drop lock while establishing a new TCP/TLS connection to avoid blocking other DBs.
-        drop(guard);
+
+        let _gate = self.connect_gate.lock().await;
+        {
+            let protected = self
+                .active_tx_dbs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(client) = self
+                .clients
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_live(&db, &protected)
+            {
+                return Ok(client);
+            }
+        }
 
         let entry = connect_pg_client(&self.spec, &db).await?;
-        let client = Arc::clone(&entry.client);
-        let mut guard = self.clients.lock().await;
-        if let Some(old) = guard.insert(db, entry) {
-            old.task.abort();
-        }
+        let protected = self
+            .active_tx_dbs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let client = self
+            .clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_or_reuse(db, entry, &protected);
         Ok(client)
     }
 }
 
 impl Drop for PostgresSession {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.clients.try_lock() {
-            for (_, entry) in guard.drain() {
-                entry.task.abort();
-            }
-        }
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abort_all();
     }
 }
 
@@ -268,6 +426,157 @@ fn split_pg_statements(sql: &str) -> Vec<String> {
         .into_iter()
         .map(|s| s.text)
         .collect()
+}
+
+/// Strips leading whitespace and SQL comments (`--` and PostgreSQL nested `/* /* */ */`)
+/// and returns the remaining slice.
+fn strip_leading_pg_comments(sql: &str) -> &str {
+    let mut s = sql.trim_start();
+    loop {
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("").trim_start();
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            let bytes = rest.as_bytes();
+            let mut depth = 1usize;
+            let mut i = 0;
+            while i < bytes.len() && depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            s = if depth == 0 {
+                rest[i..].trim_start()
+            } else {
+                ""
+            };
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Extracts up to `max_words` leading uppercase ASCII SQL words, skipping whitespace and comments
+/// (including newlines and PostgreSQL nested block comments).
+fn leading_pg_words(sql: &str, max_words: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(max_words);
+    let mut s = sql;
+    while out.len() < max_words {
+        s = strip_leading_pg_comments(s);
+        let word_len = s
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if word_len == 0 {
+            break;
+        }
+        out.push(s[..word_len].to_ascii_uppercase());
+        s = &s[word_len..];
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PgTxAction {
+    None,
+    /// Statement starts (or chains into) an open transaction that must be protected from eviction.
+    Begin,
+    /// Statement ends the active transaction so the client may return to normal LRU eviction.
+    End,
+}
+
+/// Classifies PostgreSQL transaction-control statements while respecting nested comments,
+/// multi-line savepoint rollbacks (`ROLLBACK [WORK|TRANSACTION] TO [SAVEPOINT]`),
+/// 2PC (`COMMIT/ROLLBACK PREPARED`), and chained transactions (`AND CHAIN` vs `AND NO CHAIN`).
+fn classify_pg_tx_stmt(sql: &str) -> PgTxAction {
+    let words = leading_pg_words(sql, 6);
+    let Some(first) = words.first().map(String::as_str) else {
+        return PgTxAction::None;
+    };
+    let has_and_chain = words.windows(2).any(|w| w[0] == "AND" && w[1] == "CHAIN");
+    match first {
+        "BEGIN" | "START" => PgTxAction::Begin,
+        "COMMIT" | "END" => {
+            if words.get(1).map(String::as_str) == Some("PREPARED") {
+                PgTxAction::None
+            } else if has_and_chain {
+                PgTxAction::Begin
+            } else {
+                PgTxAction::End
+            }
+        }
+        "ROLLBACK" => {
+            let w1 = words.get(1).map(String::as_str);
+            let w2 = words.get(2).map(String::as_str);
+            if w1 == Some("PREPARED")
+                || w1 == Some("TO")
+                || (matches!(w1, Some("WORK" | "TRANSACTION")) && w2 == Some("TO"))
+            {
+                PgTxAction::None
+            } else if has_and_chain {
+                PgTxAction::Begin
+            } else {
+                PgTxAction::End
+            }
+        }
+        "ABORT" => {
+            if has_and_chain {
+                PgTxAction::Begin
+            } else {
+                PgTxAction::End
+            }
+        }
+        _ => PgTxAction::None,
+    }
+}
+
+/// Returns true when a PostgreSQL statement may return rows with typed columns worth preparing.
+/// Utility/DDL/transaction control statements cannot be prepared or never return data rows.
+fn should_prepare_pg_statement(sql: &str) -> bool {
+    let s = strip_leading_pg_comments(sql);
+    if s.is_empty() {
+        return false;
+    }
+    let first: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    !matches!(
+        first.as_str(),
+        "CREATE"
+            | "ALTER"
+            | "DROP"
+            | "SET"
+            | "RESET"
+            | "BEGIN"
+            | "START"
+            | "COMMIT"
+            | "END"
+            | "ROLLBACK"
+            | "ABORT"
+            | "SAVEPOINT"
+            | "RELEASE"
+            | "TRUNCATE"
+            | "VACUUM"
+            | "ANALYZE"
+            | "REINDEX"
+            | "GRANT"
+            | "REVOKE"
+            | "COMMENT"
+            | "CLUSTER"
+            | "DISCARD"
+            | "LOCK"
+            | "LISTEN"
+            | "UNLISTEN"
+            | "NOTIFY"
+    )
 }
 
 #[async_trait]
@@ -726,11 +1035,26 @@ impl Session for PostgresSession {
     }
 
     async fn read_page(&self, req: &TableReadRequest) -> Result<PageResult> {
+        self.read_page_with_meta(req, None).await
+    }
+
+    async fn read_page_with_meta(
+        &self,
+        req: &TableReadRequest,
+        cached_meta: Option<&TableMetadata>,
+    ) -> Result<PageResult> {
         let start = Instant::now();
         let db = req.database.as_deref();
         let client = self.client_for(db).await?;
         let sc = req.schema.as_deref().filter(|s| !s.is_empty()).unwrap_or("public");
-        let meta = self.describe_table(db, Some(sc), &req.table).await.ok();
+        let owned_meta;
+        let meta = match cached_meta {
+            Some(m) => Some(m),
+            None => {
+                owned_meta = self.describe_table(db, Some(sc), &req.table).await.ok();
+                owned_meta.as_ref()
+            }
+        };
         let fk_cols: std::collections::HashSet<String> = meta
             .as_ref()
             .map(|m| {
@@ -859,28 +1183,64 @@ impl Session for PostgresSession {
         let total_start = Instant::now();
         let db_name = self.resolve_database(database).to_owned();
         let client = self.client_for(Some(&db_name)).await?;
-        *self.tx_database.lock().await = db_name;
+        *self.last_database.lock().await = db_name.clone();
 
         let statements = split_pg_statements(sql);
         let mut results = Vec::new();
 
         for stmt_sql in statements {
             let start = Instant::now();
-            // Prepare only to enrich column type metadata when PostgreSQL supports it
-            // (utility/DDL statements like SET, SHOW, CREATE TABLE cannot be prepared).
-            let prepared_types: Option<Vec<String>> = client
-                .prepare(&stmt_sql)
-                .await
-                .ok()
-                .filter(|s| !s.columns().is_empty())
-                .map(|s| {
-                    s.columns()
-                        .iter()
-                        .map(|c| pg_type_display_name(c.type_()))
-                        .collect()
-                });
+            let tx_action = classify_pg_tx_stmt(&stmt_sql);
+            let _tx_guard = if tx_action != PgTxAction::None {
+                Some(self.tx_gate.lock().await)
+            } else {
+                None
+            };
+            let mut claimed_tx = false;
+            if tx_action == PgTxAction::Begin {
+                claimed_tx = self
+                    .active_tx_dbs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(db_name.clone());
+            }
+            // Prepare only to enrich column type metadata when PostgreSQL supports it;
+            // skip the round-trip for utility/DDL/tx statements that cannot be prepared or return no rows.
+            let prepared_types: Option<Vec<String>> = if should_prepare_pg_statement(&stmt_sql) {
+                client
+                    .prepare(&stmt_sql)
+                    .await
+                    .ok()
+                    .filter(|s| !s.columns().is_empty())
+                    .map(|s| {
+                        s.columns()
+                            .iter()
+                            .map(|c| pg_type_display_name(c.type_()))
+                            .collect()
+                    })
+            } else {
+                None
+            };
 
-            let msgs = client.simple_query(&stmt_sql).await?;
+            let msgs = match client.simple_query(&stmt_sql).await {
+                Ok(msgs) => msgs,
+                Err(err) => {
+                    if claimed_tx {
+                        self.active_tx_dbs
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&db_name);
+                    }
+                    return Err(err.into());
+                }
+            };
+            if tx_action == PgTxAction::End {
+                self.active_tx_dbs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&db_name);
+            }
+            drop(_tx_guard);
             let mut cur_cols: Vec<ResultColumn> = Vec::new();
             let mut cur_rows: Vec<Vec<CellValue>> = Vec::new();
             let mut produced_any = false;
@@ -986,23 +1346,52 @@ impl Session for PostgresSession {
     }
 
     async fn begin_tx(&self) -> Result<()> {
-        let db = self.tx_database.lock().await.clone();
-        let client = self.client_for(Some(&db)).await?;
-        client.batch_execute("BEGIN;").await?;
-        Ok(())
+        let _tx_guard = self.tx_gate.lock().await;
+        let db = self.last_database.lock().await.clone();
+        // Protect the transaction database before connecting or issuing BEGIN so no concurrent
+        // pool insertion can evict this client during transaction startup.
+        let inserted = self
+            .active_tx_dbs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(db.clone());
+        let res: Result<()> = async {
+            let client = self.client_for(Some(&db)).await?;
+            client.batch_execute("BEGIN;").await?;
+            Ok(())
+        }
+        .await;
+        if res.is_err() && inserted {
+            self.active_tx_dbs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&db);
+        }
+        res
     }
 
     async fn commit_tx(&self) -> Result<()> {
-        let db = self.tx_database.lock().await.clone();
+        let _tx_guard = self.tx_gate.lock().await;
+        let db = self.resolve_tx_target_db().await;
         let client = self.client_for(Some(&db)).await?;
         client.batch_execute("COMMIT;").await?;
+        self.active_tx_dbs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&db);
         Ok(())
     }
 
     async fn rollback_tx(&self) -> Result<()> {
-        let db = self.tx_database.lock().await.clone();
+        let _tx_guard = self.tx_gate.lock().await;
+        let db = self.resolve_tx_target_db().await;
         let client = self.client_for(Some(&db)).await?;
-        client.batch_execute("ROLLBACK;").await?;
+        let res = client.batch_execute("ROLLBACK;").await;
+        self.active_tx_dbs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&db);
+        res?;
         Ok(())
     }
 
@@ -1331,5 +1720,66 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn skips_speculative_prepare_for_ddl_and_tx_statements() {
+        assert!(should_prepare_pg_statement("SELECT * FROM users"));
+        assert!(should_prepare_pg_statement("(SELECT 1) UNION (SELECT 2)"));
+        assert!(should_prepare_pg_statement("-- lead comment\nWITH cte AS (SELECT 1) SELECT * FROM cte"));
+        assert!(should_prepare_pg_statement("/* block */ INSERT INTO t VALUES (1) RETURNING id"));
+        assert!(!should_prepare_pg_statement("   -- only a comment\n"));
+        assert!(!should_prepare_pg_statement("CREATE TABLE t (id INT)"));
+        assert!(!should_prepare_pg_statement("-- tx\nBEGIN"));
+        assert!(!should_prepare_pg_statement("SET search_path TO public"));
+        assert!(!should_prepare_pg_statement("ALTER TABLE t ADD COLUMN x INT"));
+        assert!(!should_prepare_pg_statement(
+            "/* outer /* inner */ tail */ BEGIN"
+        ));
+        assert!(!should_prepare_pg_statement("ABORT;"));
+    }
+
+    #[test]
+    fn classifies_pg_transaction_statements_with_nested_comments_savepoints_and_chaining() {
+        assert_eq!(
+            classify_pg_tx_stmt("/* outer /* inner */ tail */ BEGIN;"),
+            PgTxAction::Begin
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("START TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+            PgTxAction::Begin
+        );
+        assert_eq!(classify_pg_tx_stmt("COMMIT;"), PgTxAction::End);
+        assert_eq!(classify_pg_tx_stmt("END WORK;"), PgTxAction::End);
+        assert_eq!(classify_pg_tx_stmt("ABORT;"), PgTxAction::End);
+        assert_eq!(classify_pg_tx_stmt("COMMIT AND NO CHAIN;"), PgTxAction::End);
+        assert_eq!(
+            classify_pg_tx_stmt("COMMIT /* chained */ AND CHAIN;"),
+            PgTxAction::Begin
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("ROLLBACK TRANSACTION AND CHAIN;"),
+            PgTxAction::Begin
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("ABORT AND CHAIN;"),
+            PgTxAction::Begin
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("ROLLBACK\n  TO SAVEPOINT sp1;"),
+            PgTxAction::None
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("ROLLBACK WORK /* keep tx */\n TO sp1;"),
+            PgTxAction::None
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("COMMIT PREPARED 'tx_1';"),
+            PgTxAction::None
+        );
+        assert_eq!(
+            classify_pg_tx_stmt("ROLLBACK PREPARED 'tx_1';"),
+            PgTxAction::None
+        );
     }
 }

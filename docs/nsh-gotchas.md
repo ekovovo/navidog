@@ -88,6 +88,16 @@ A practical log of Native Shell (`nsh` v0.8.x) pitfalls encountered while buildi
 
 ---
 
+## 6b. Always Set `compact={false}` on Desktop `<DockArea>` (`DockWorkspace`)
+
+**Symptom**: After quitting and reopening on macOS, buttons inside restored center tabs (such as `Connect` and `Close Tab` in `ConnectedTabGate`, or toolbar buttons in `QueryWorkbench`) render normally but do not respond to clicks until the tab content unmounts and remounts.
+
+**Cause**: `nsh/base`'s `<DockArea>` automatically switches between `compact_view` and `regular_view` at `COMPACT_WIDTH = 600pt` of its own width. When the initial viewport / startup window layout briefly lays out the center pane narrower than 600pt before settling to `defaultSize` (or when toggling sidebars/resizing across 600pt), `<DockArea>` tears down `compact_view` and reparents existing `renderPanel` holders into `regular_view`, which drops AppKit press events on already-mounted buttons inside those holders.
+
+**Fix**: Pass `compact={own.compact ?? false}` on `<DockWorkspace>` (`src/components/DockWorkspace.tsx`) since Navidog is a desktop workbench whose sidebars live in `<ResizablePanelGroup>` rather than `<DockArea>` docks.
+
+---
+
 ## 7. `AnimatedValue` API & Loading Ergonomics
 
 - Reset `AnimatedValue` with `.set(0)` — there is **no** `.setValue(...)` method in NSH.

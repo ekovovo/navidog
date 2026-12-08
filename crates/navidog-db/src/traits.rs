@@ -41,6 +41,14 @@ pub trait Session: Send + Sync {
         name: &str,
     ) -> Result<String>;
     async fn read_page(&self, req: &TableReadRequest) -> Result<PageResult>;
+    /// Reads a page reusing pre-fetched table metadata when available to skip redundant catalog queries.
+    async fn read_page_with_meta(
+        &self,
+        req: &TableReadRequest,
+        _cached_meta: Option<&TableMetadata>,
+    ) -> Result<PageResult> {
+        self.read_page(req).await
+    }
     async fn apply_changes(
         &self,
         database: Option<&str>,

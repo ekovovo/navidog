@@ -301,6 +301,7 @@ export function DataGrid(props: DataGridProps) {
       dirtyColumns: new Set<number>(snap.dirtyColumns),
       editable: Boolean(props.editable) && !snap.deleted,
       onEditCell: (colIdx, val) => {
+        if (!props.editable) return;
         const stats = nativeApi.setDatasetCell(dsId, rowIdx, colIdx, val);
         props.onDatasetMutated?.({
           rev: stats.rev,
@@ -309,6 +310,7 @@ export function DataGrid(props: DataGridProps) {
         });
       },
       onEditText: (colIdx, text) => {
+        if (!props.editable) return;
         const stats = nativeApi.setDatasetCellInput(dsId, rowIdx, colIdx, text);
         props.onDatasetMutated?.({
           rev: stats.rev,
@@ -324,6 +326,7 @@ export function DataGrid(props: DataGridProps) {
   const openRowDetailsForRow = (rowIdx: number) => {
     const detail = buildRowDetail(rowIdx);
     if (!detail) return;
+    lastRowDetailKey = `${props.datasetId ?? ""}:${props.datasetRev}:${rowIdx}:${Boolean(props.editable)}`;
     rowDetailLinked.set(true);
     openRowDetail(detail);
   };
@@ -333,21 +336,32 @@ export function DataGrid(props: DataGridProps) {
     inspectorActiveTab() === "row" &&
     rowDetailTarget()?.tabId === scopeId;
 
-  // Keep the Inspector Row Details tab live-synced while this grid owns it.
+  // Keep the Inspector Row Details tab live-synced while this grid owns it,
+  // skipping duplicate snapshot fetches when `selection` and `multiRows` both fire in one click.
+  let lastRowDetailKey: string | null = null;
   effect(() => {
-    void props.datasetId;
-    void props.datasetRev;
-    if (!rowDetailLinked()) return;
+    const dsId = props.datasetId;
+    const rev = props.datasetRev;
+    const editable = Boolean(props.editable);
+    if (!rowDetailLinked()) {
+      lastRowDetailKey = null;
+      return;
+    }
     if (!isRowDetailOwner(scopeId)) {
+      lastRowDetailKey = null;
       rowDetailLinked.set(false);
       return;
     }
     const rowIdx = singleSelectedRowIndex();
     if (rowIdx === null) {
+      lastRowDetailKey = null;
       rowDetailLinked.set(false);
       clearRowDetailForTab(scopeId);
       return;
     }
+    const key = `${dsId ?? ""}:${rev}:${rowIdx}:${editable}`;
+    if (key === lastRowDetailKey) return;
+    lastRowDetailKey = key;
     const next = buildRowDetail(rowIdx);
     if (next) updateRowDetailIfOwner(next);
   });

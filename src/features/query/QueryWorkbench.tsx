@@ -23,22 +23,27 @@ import {
   type CompletionItem,
   type Dialect,
   type QueryResultSet,
-  type SqlHistoryEntry,
 } from "../../lib/native";
 import { registerGlobalActionHandlers, SHORTCUTS } from "../../lib/shortcuts";
 import {
   activeConnectionId,
   activeDatabase,
   activeSchema,
+  clearCompletionColumnsForPrefix,
+  completionTableKey,
   connectedStatus,
   connections,
   connectToConnection,
   databasesByConn,
   formatNewQueryTabTitle,
+  getCachedTableColumns,
   objectsByScope,
   refreshSavedQueries,
+  refreshSqlHistory,
   scopeKey,
+  setCachedTableColumns,
   snippets,
+  sqlHistory,
 } from "../../stores/connections";
 import { settings } from "../../stores/settings";
 import {
@@ -62,6 +67,59 @@ function mapCompletionKind(kind: CompletionItem["kind"]): EditorCompletionKind {
     default:
       return "keyword";
   }
+}
+
+const SCHEMA_MUTATING_LEAD_KW = new Set([
+  "CREATE",
+  "ALTER",
+  "DROP",
+  "RENAME",
+  "TRUNCATE",
+  "COMMENT",
+  "DO",
+  "CALL",
+  "ROLLBACK",
+  "ABORT",
+]);
+
+function stripLeadingSqlComments(sql: string): string {
+  let s = sql.trimStart();
+  while (s.length > 0) {
+    if (s.startsWith("--") || s.startsWith("#")) {
+      const nl = s.indexOf("\n");
+      s = nl === -1 ? "" : s.slice(nl + 1).trimStart();
+    } else if (s.startsWith("/*")) {
+      let depth = 1;
+      let i = 2;
+      while (i < s.length && depth > 0) {
+        if (s[i] === "/" && s[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (s[i] === "*" && s[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      s = depth === 0 ? s.slice(i).trimStart() : "";
+    } else {
+      break;
+    }
+  }
+  return s;
+}
+
+function sqlMayMutateSchema(dialect: Dialect, sql: string): boolean {
+  const stmts = nativeApi.splitStatements(dialect, sql);
+  for (const stmt of stmts) {
+    const rest = stripLeadingSqlComments(stmt.text);
+    const match = /^[A-Za-z_]+/.exec(rest);
+    if (match && SCHEMA_MUTATING_LEAD_KW.has(match[0].toUpperCase())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -98,8 +156,30 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const results = signal<BoundQueryResult[]>([]);
   const explainResult = signal<QueryResultSet | null>(null);
   const messages = signal<MessageLine[]>([]);
-  const history = signal<SqlHistoryEntry[]>([]);
   const bottomTab = signal("messages");
+
+  // Debounce persisting full draft SQL into `tabsById` so typing never triggers
+  // per-keystroke full-workspace JSON serialization or sibling tab re-renders.
+  let sqlPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPersistedSql = props.tab.initialSql ?? "";
+  const flushDraftSqlPersist = () => {
+    if (sqlPersistTimer) {
+      clearTimeout(sqlPersistTimer);
+      sqlPersistTimer = null;
+    }
+    const cur = sql();
+    if (cur !== lastPersistedSql) {
+      lastPersistedSql = cur;
+      updateWorkspaceTab(props.tab.id, { initialSql: cur });
+    }
+  };
+  const scheduleDraftSqlPersist = () => {
+    if (sqlPersistTimer) clearTimeout(sqlPersistTimer);
+    sqlPersistTimer = setTimeout(() => {
+      sqlPersistTimer = null;
+      flushDraftSqlPersist();
+    }, 800);
+  };
 
   const disposeRawResultSets = (list: QueryResultSet[]) => {
     for (const r of list) {
@@ -116,6 +196,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   cleanup(() => {
     closed = true;
     cancelToken++;
+    flushDraftSqlPersist();
     disposeBoundResults(results());
     const exp = explainResult();
     if (exp?.datasetId != null) nativeApi.disposeDataset(exp.datasetId);
@@ -133,10 +214,9 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const snippetTitle = signal("");
   const snippetTags = signal("");
 
-  // Plain non-reactive completion cache (only read inside onCompletionRequest;
-  // keeping it non-reactive avoids read+write reactive loops inside effects).
-  const schemaColumnsCache: Record<string, string[]> = {};
-  const describedTables = new Set<string>();
+  // Track in-flight describe calls for this workbench without reactive churn.
+  const inflightTables = new Set<string>();
+  const completionRefreshNonce = signal(0);
 
   const currentConn = () => connections().find((c) => c.id === selectedConnId());
   const currentDialect = (): Dialect => currentConn()?.dialect ?? "sqlite";
@@ -155,18 +235,18 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   };
 
   const refreshHistory = () => {
-    try {
-      history.set(nativeApi.listHistory(100));
-    } catch {
-      // Ignore if store not ready
-    }
+    refreshSqlHistory(100);
   };
 
-  // Load history initially
-  refreshHistory();
+  // Load shared history once if not yet populated
+  if (sqlHistory().length === 0) {
+    refreshHistory();
+  }
 
-  // Warm schema table & column cache for context-aware SQL completion
+  // Warm shared bounded table-column cache only while this query tab is active
   effect(() => {
+    void completionRefreshNonce();
+    if (activeTabId() !== props.tab.id) return;
     const connId = selectedConnId();
     const db = selectedDatabase() || currentConn()?.database || null;
     const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : db;
@@ -177,25 +257,43 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const allNames = [...tableSummaries, ...viewSummaries].map((o) => o.name);
     if (allNames.length === 0) return;
 
-    for (const name of allNames) {
-      if (!schemaColumnsCache[name]) schemaColumnsCache[name] = [];
-    }
-
-    // Lazily populate column lists for up to 24 tables in the active scope
+    // Lazily populate column lists for up to 24 uncached tables in the active scope
     void Promise.all(
       allNames.slice(0, 24).map(async (tbl) => {
-        const cacheKey = `${connId}::${db ?? ""}::${schema ?? ""}::${tbl}`;
-        if (describedTables.has(cacheKey)) return;
-        describedTables.add(cacheKey);
+        const cacheKey = completionTableKey(connId, db, schema, tbl);
+        if (getCachedTableColumns(cacheKey) || inflightTables.has(cacheKey)) return;
+        inflightTables.add(cacheKey);
         try {
           const meta = await nativeApi.describeTable(connId, tbl, db, schema);
-          schemaColumnsCache[tbl] = meta.columns.map((c) => c.name);
+          setCachedTableColumns(
+            cacheKey,
+            meta.columns.map((c) => c.name),
+          );
         } catch {
-          describedTables.delete(cacheKey);
+          // Ignore transient describe errors
+        } finally {
+          inflightTables.delete(cacheKey);
         }
       }),
     );
   });
+
+  const buildCompletionCatalog = (): Record<string, string[]> => {
+    const connId = selectedConnId();
+    const db = selectedDatabase() || currentConn()?.database || null;
+    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : db;
+    if (!connId) return {};
+    const tableSummaries = objectsByScope()[scopeKey(connId, db, schema, "table")] ?? [];
+    const viewSummaries = objectsByScope()[scopeKey(connId, db, schema, "view")] ?? [];
+    const tables: Record<string, string[]> = {};
+    for (const o of tableSummaries) {
+      tables[o.name] = getCachedTableColumns(completionTableKey(connId, db, schema, o.name)) ?? [];
+    }
+    for (const o of viewSummaries) {
+      tables[o.name] = getCachedTableColumns(completionTableKey(connId, db, schema, o.name)) ?? [];
+    }
+    return tables;
+  };
 
   const pushMessage = (kind: MessageLine["kind"], text: string) => {
     messages.update((list) => [...list, { id: nextMsgId++, kind, text }]);
@@ -244,6 +342,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const runDialect = currentDialect();
     const runSchema = runDialect === "postgres" ? effectiveQuerySchema() : null;
 
+    const mayMutateSchema = sqlMayMutateSchema(runDialect, text);
     const myToken = ++cancelToken;
     running.set(true);
     try {
@@ -305,6 +404,10 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       bottomTab.set("messages");
       refreshHistory();
     } finally {
+      if (mayMutateSchema) {
+        clearCompletionColumnsForPrefix(`${connId}::`);
+        if (!closed) completionRefreshNonce.update((n) => n + 1);
+      }
       if (myToken === cancelToken) running.set(false);
     }
   };
@@ -351,6 +454,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const formatted = nativeApi.formatSql(currentDialect(), sql());
     sql.set(formatted);
     editorRef?.setValue(formatted);
+    scheduleDraftSqlPersist();
   };
 
   const handleTx = async (action: "begin" | "commit" | "rollback") => {
@@ -394,6 +498,11 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       const saved = nativeApi.saveSavedQuery(connId, db, trimmed, content, schemaArg);
       savedName.set(saved.name);
       lastSavedSql.set(content);
+      lastPersistedSql = content;
+      if (sqlPersistTimer) {
+        clearTimeout(sqlPersistTimer);
+        sqlPersistTimer = null;
+      }
       updateWorkspaceTab(props.tab.id, {
         title: saved.name,
         savedQueryName: saved.name,
@@ -503,7 +612,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     out.push({
       id: "history",
       label: t("query.tab_history"),
-      badge: history().length > 0 ? String(history().length) : undefined,
+      badge: sqlHistory().length > 0 ? String(sqlHistory().length) : undefined,
     });
     out.push({
       id: "snippets",
@@ -683,13 +792,17 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             completion
             completionTriggerCharacters={["."]}
             onFocus={() => editorFocused.set(true)}
-            onBlur={() => editorFocused.set(false)}
+            onBlur={() => {
+              editorFocused.set(false);
+              flushDraftSqlPersist();
+            }}
             onChange={({ value }) => {
               sql.set(value);
               const isDirty = savedName()
                 ? value !== lastSavedSql()
                 : value.trim().length > 0;
-              updateWorkspaceTab(props.tab.id, { initialSql: value, dirty: isDirty });
+              updateWorkspaceTab(props.tab.id, { dirty: isDirty });
+              scheduleDraftSqlPersist();
             }}
             onContextMenu={(ev) => {
               showContextMenu(
@@ -752,7 +865,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
                   currentDialect(),
                   sql(),
                   req.offset,
-                  schemaColumnsCache,
+                  buildCompletionCatalog(),
                 );
                 const mapped: EditorCompletionItem[] = rawItems.map((item) => ({
                   label: item.label,
@@ -812,10 +925,10 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             }}
             messages={messages()}
             explainResult={explainResult()}
-            history={history()}
+            history={sqlHistory()}
             onClearHistory={() => {
               nativeApi.clearHistory();
-              history.set([]);
+              sqlHistory.set([]);
             }}
             snippets={snippets()}
             onInsertSql={insertIntoEditor}

@@ -1,4 +1,5 @@
 import { open, test } from "nsh/test";
+import { createSqlHighlighter } from "./src/lib/sqlHighlight";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -158,4 +159,91 @@ test("closes restored disconnected tab from EmptyState action button", async () 
   await app.press("id:disconnected-tab-close");
   await app.waitFor("Welcome to Navidog");
   assert(!app.texts().includes("orders"), "expected disconnected orders tab to be closed");
+});
+
+test("restored disconnected tab stays interactive across startup window sizing", async () => {
+  const restoredTabId = "table:missing-conn:main:invoices";
+  const persistedWorkspace = JSON.stringify({
+    layout: {
+      center: {
+        type: "split",
+        id: 1,
+        axis: "horizontal",
+        children: [{ type: "tabs", id: 2, panels: ["__objects__", restoredTabId], activeIndex: 1 }],
+      },
+    },
+    tabs: {
+      [restoredTabId]: {
+        id: restoredTabId,
+        kind: "table",
+        title: "invoices",
+        connectionId: "missing-conn",
+        database: "main",
+        objectName: "invoices",
+      },
+    },
+    activeTabId: restoredTabId,
+  });
+
+  // Start narrower than 1118pt (where center < 600pt would otherwise flip DockArea compact mode
+  // before Window.defaultSize applies on macOS and drop button presses on reparented panels).
+  const app = await open("./App.tsx", {
+    width: 1000,
+    height: 700,
+    platform: "macos",
+    storage: { "navidog.workspace.v1": persistedWorkspace },
+  });
+
+  await app.waitFor("id:disconnected-tab-close");
+  await app.press("id:disconnected-tab-close");
+  await app.waitUntil(() => app.layout("id:disconnected-tab-close") === null);
+  assert(!app.texts().includes("invoices"), "expected restored invoices tab to close");
+});
+
+test("incremental SQL highlighter matches full lexing across edits and multiline comments", () => {
+  const hl = createSqlHighlighter();
+  const base = "SELECT id, COUNT(*) FROM users\nWHERE status = 'active'\nORDER BY id DESC;";
+  const first = hl(base);
+  assert(hl(base) === first, "identical text should return cached decoration array");
+
+  const freshLex = (text: string) => createSqlHighlighter()(text);
+
+  const editedLine = "SELECT id, SUM(total) FROM users\nWHERE status = 'active'\nORDER BY id DESC;";
+  const incEdit = hl(editedLine);
+  const freshEdit = freshLex(editedLine);
+  assert(
+    JSON.stringify(incEdit) === JSON.stringify(freshEdit),
+    "single-line incremental highlight must match full lexing",
+  );
+
+  const multilineComment = "/* start\nSELECT id FROM users\nend */\nSELECT 1;";
+  const incComment = hl(multilineComment);
+  const freshComment = freshLex(multilineComment);
+  assert(
+    JSON.stringify(incComment) === JSON.stringify(freshComment),
+    "multiline block comment highlight must match full lexing",
+  );
+
+  // Opening an unclosed block comment must propagate state into previously cached suffix lines.
+  const closedThenOpen = "/* start\nend */\nSELECT 1;";
+  hl(closedThenOpen);
+  const unclosedBlock = "/* start\nend\nSELECT 1;";
+  assert(
+    JSON.stringify(hl(unclosedBlock)) === JSON.stringify(freshLex(unclosedBlock)),
+    "multiline state transition into suffix must match full lexing",
+  );
+
+  // Inserting and deleting lines before an unchanged suffix must shift decoration line coordinates.
+  const withInsertedLine = "SELECT 1;\nSELECT 2;\nWHERE active = 1;";
+  hl(withInsertedLine);
+  const afterInsert = "SELECT 1;\n-- added\nSELECT 2;\nWHERE active = 1;";
+  assert(
+    JSON.stringify(hl(afterInsert)) === JSON.stringify(freshLex(afterInsert)),
+    "inserted line before unchanged suffix must shift decoration coordinates",
+  );
+  const afterDelete = "SELECT 1;\nWHERE active = 1;";
+  assert(
+    JSON.stringify(hl(afterDelete)) === JSON.stringify(freshLex(afterDelete)),
+    "deleted line before unchanged suffix must shift decoration coordinates",
+  );
 });

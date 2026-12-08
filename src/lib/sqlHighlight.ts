@@ -30,126 +30,172 @@ const SQL_FUNCTIONS = new Set([
   "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "JSON_VALUE", "JSONB_EXTRACT_PATH_TEXT",
 ]);
 
-/**
- * Synchronous, deterministic SQL syntax highlighter returning `EditorDecoration[]`
- * with exact 0-based UTF-16 `{ line, column }` ranges.
- *
- * Avoids async built-in highlighter races on freshly opened or empty SQL editors.
- */
-export function buildSqlDecorations(text: string): EditorDecoration[] {
-  if (!text) return [];
+const STATE_NORMAL = 0;
+const STATE_BLOCK_COMMENT = 1;
+const STATE_SINGLE_QUOTE = 2;
+const STATE_DOUBLE_QUOTE = 3;
+const STATE_BACKTICK = 4;
 
-  const decorations: EditorDecoration[] = [];
-  const len = text.length;
+interface LineToken {
+  startCol: number;
+  endCol: number;
+  token: EditorToken;
+}
+
+interface LineLexResult {
+  tokens: LineToken[];
+  stateOut: number;
+}
+
+function lexSqlLine(line: string, stateIn: number): LineLexResult {
+  const len = line.length;
+  const tokens: LineToken[] = [];
   let i = 0;
-  let line = 0;
-  let col = 0;
-
-  const advance = (count: number) => {
-    const end = Math.min(len, i + count);
-    while (i < end) {
-      if (text.charCodeAt(i) === 10) {
-        line++;
-        col = 0;
-      } else {
-        col++;
-      }
-      i++;
-    }
-  };
-
-  const pushToken = (startLine: number, startCol: number, token: EditorToken) => {
-    if (line === startLine && col === startCol) return;
-    decorations.push({
-      range: {
-        start: { line: startLine, column: startCol },
-        end: { line, column: col },
-      },
-      token,
-    });
-  };
+  let state = stateIn;
 
   while (i < len) {
-    const ch = text.charCodeAt(i);
+    if (state === STATE_BLOCK_COMMENT) {
+      const startCol = i;
+      while (i < len) {
+        if (line.charCodeAt(i) === 42 && i + 1 < len && line.charCodeAt(i + 1) === 47) {
+          i += 2;
+          state = STATE_NORMAL;
+          break;
+        }
+        i++;
+      }
+      if (i > startCol) tokens.push({ startCol, endCol: i, token: "comment" });
+      continue;
+    }
+
+    if (state === STATE_SINGLE_QUOTE) {
+      const startCol = i;
+      while (i < len) {
+        const c = line.charCodeAt(i);
+        if (c === 92 && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (c === 39) {
+          i++;
+          if (i < len && line.charCodeAt(i) === 39) {
+            i++;
+            continue;
+          }
+          state = STATE_NORMAL;
+          break;
+        }
+        i++;
+      }
+      if (i > startCol) tokens.push({ startCol, endCol: i, token: "string" });
+      continue;
+    }
+
+    if (state === STATE_DOUBLE_QUOTE || state === STATE_BACKTICK) {
+      const quote = state === STATE_DOUBLE_QUOTE ? 34 : 96;
+      const startCol = i;
+      while (i < len) {
+        const c = line.charCodeAt(i);
+        if (c === quote) {
+          i++;
+          if (i < len && line.charCodeAt(i) === quote) {
+            i++;
+            continue;
+          }
+          state = STATE_NORMAL;
+          break;
+        }
+        i++;
+      }
+      if (i > startCol) tokens.push({ startCol, endCol: i, token: "attr" });
+      continue;
+    }
+
+    const ch = line.charCodeAt(i);
 
     // Whitespace
     if (ch <= 32) {
-      advance(1);
+      i++;
       continue;
     }
 
-    const startLine = line;
-    const startCol = col;
+    const startCol = i;
 
     // Line comment: `-- ...` or MySQL `# ...`
-    if ((ch === 45 && i + 1 < len && text.charCodeAt(i + 1) === 45) || ch === 35) {
-      while (i < len && text.charCodeAt(i) !== 10) advance(1);
-      pushToken(startLine, startCol, "comment");
-      continue;
+    if ((ch === 45 && i + 1 < len && line.charCodeAt(i + 1) === 45) || ch === 35) {
+      i = len;
+      tokens.push({ startCol, endCol: i, token: "comment" });
+      break;
     }
 
     // Block comment: `/* ... */`
-    if (ch === 47 && i + 1 < len && text.charCodeAt(i + 1) === 42) {
-      advance(2);
+    if (ch === 47 && i + 1 < len && line.charCodeAt(i + 1) === 42) {
+      i += 2;
+      state = STATE_BLOCK_COMMENT;
       while (i < len) {
-        if (text.charCodeAt(i) === 42 && i + 1 < len && text.charCodeAt(i + 1) === 47) {
-          advance(2);
+        if (line.charCodeAt(i) === 42 && i + 1 < len && line.charCodeAt(i + 1) === 47) {
+          i += 2;
+          state = STATE_NORMAL;
           break;
         }
-        advance(1);
+        i++;
       }
-      pushToken(startLine, startCol, "comment");
+      tokens.push({ startCol, endCol: i, token: "comment" });
       continue;
     }
 
     // Single-quoted string literal `'...'`
     if (ch === 39) {
-      advance(1);
+      i++;
+      state = STATE_SINGLE_QUOTE;
       while (i < len) {
-        const c = text.charCodeAt(i);
+        const c = line.charCodeAt(i);
         if (c === 92 && i + 1 < len) {
-          advance(2);
+          i += 2;
           continue;
         }
         if (c === 39) {
-          advance(1);
-          if (i < len && text.charCodeAt(i) === 39) {
-            advance(1);
+          i++;
+          if (i < len && line.charCodeAt(i) === 39) {
+            i++;
             continue;
           }
+          state = STATE_NORMAL;
           break;
         }
-        advance(1);
+        i++;
       }
-      pushToken(startLine, startCol, "string");
+      tokens.push({ startCol, endCol: i, token: "string" });
       continue;
     }
 
     // Quoted identifier: `` `...` `` or `"..."`
     if (ch === 96 || ch === 34) {
       const quote = ch;
-      advance(1);
+      i++;
+      state = ch === 34 ? STATE_DOUBLE_QUOTE : STATE_BACKTICK;
       while (i < len) {
-        const c = text.charCodeAt(i);
+        const c = line.charCodeAt(i);
         if (c === quote) {
-          advance(1);
-          if (i < len && text.charCodeAt(i) === quote) {
-            advance(1);
+          i++;
+          if (i < len && line.charCodeAt(i) === quote) {
+            i++;
             continue;
           }
+          state = STATE_NORMAL;
           break;
         }
-        advance(1);
+        i++;
       }
-      pushToken(startLine, startCol, "attr");
+      tokens.push({ startCol, endCol: i, token: "attr" });
       continue;
     }
 
     // Numeric literal
     if (ch >= 48 && ch <= 57) {
-      advance(1);
+      i++;
       while (i < len) {
-        const c = text.charCodeAt(i);
+        const c = line.charCodeAt(i);
         if (
           (c >= 48 && c <= 57) ||
           c === 46 ||
@@ -158,25 +204,20 @@ export function buildSqlDecorations(text: string): EditorDecoration[] {
           (c >= 97 && c <= 102) ||
           (c >= 65 && c <= 70)
         ) {
-          advance(1);
+          i++;
         } else {
           break;
         }
       }
-      pushToken(startLine, startCol, "number");
+      tokens.push({ startCol, endCol: i, token: "number" });
       continue;
     }
 
     // Word (keyword, built-in function, or identifier)
-    if (
-      (ch >= 65 && ch <= 90) ||
-      (ch >= 97 && ch <= 122) ||
-      ch === 95
-    ) {
-      const wordStart = i;
-      advance(1);
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95) {
+      i++;
       while (i < len) {
-        const c = text.charCodeAt(i);
+        const c = line.charCodeAt(i);
         if (
           (c >= 65 && c <= 90) ||
           (c >= 97 && c <= 122) ||
@@ -184,22 +225,165 @@ export function buildSqlDecorations(text: string): EditorDecoration[] {
           c === 95 ||
           c === 36
         ) {
-          advance(1);
+          i++;
         } else {
           break;
         }
       }
-      const upper = text.slice(wordStart, i).toUpperCase();
+      const upper = line.slice(startCol, i).toUpperCase();
       if (SQL_KEYWORDS.has(upper)) {
-        pushToken(startLine, startCol, "keyword");
+        tokens.push({ startCol, endCol: i, token: "keyword" });
       } else if (SQL_FUNCTIONS.has(upper)) {
-        pushToken(startLine, startCol, "built");
+        tokens.push({ startCol, endCol: i, token: "built" });
       }
       continue;
     }
 
-    advance(1);
+    i++;
   }
 
-  return decorations;
+  return { tokens, stateOut: state };
+}
+
+function lineTokensToDecorations(lineIdx: number, tokens: LineToken[]): EditorDecoration[] {
+  const out: EditorDecoration[] = new Array(tokens.length);
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const t = tokens[idx]!;
+    out[idx] = {
+      range: {
+        start: { line: lineIdx, column: t.startCol },
+        end: { line: lineIdx, column: t.endCol },
+      },
+      token: t.token,
+    };
+  }
+  return out;
+}
+
+/**
+ * Stateful line-cached SQL highlighter for a single `CodeEditor` instance.
+ * Only re-lexes edited lines and any following lines whose multiline state changed.
+ */
+export function createSqlHighlighter(): (text: string) => EditorDecoration[] {
+  let prevText = "";
+  let prevLines: string[] = [];
+  let prevStatesIn: number[] = [];
+  let prevStatesOut: number[] = [];
+  let prevLineTokens: LineToken[][] = [];
+  let prevLineDecs: EditorDecoration[][] = [];
+  let prevResult: EditorDecoration[] = [];
+
+  return (text: string): EditorDecoration[] => {
+    if (!text) {
+      prevText = "";
+      prevLines = [];
+      prevStatesIn = [];
+      prevStatesOut = [];
+      prevLineTokens = [];
+      prevLineDecs = [];
+      prevResult = [];
+      return prevResult;
+    }
+    if (text === prevText) {
+      return prevResult;
+    }
+
+    const nextLines = text.split("\n");
+    const lineCount = nextLines.length;
+    const prevCount = prevLines.length;
+
+    // Locate unchanged prefix and suffix line counts.
+    let prefix = 0;
+    const minLen = Math.min(lineCount, prevCount);
+    while (prefix < minLen && nextLines[prefix] === prevLines[prefix]) {
+      prefix++;
+    }
+
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      nextLines[lineCount - 1 - suffix] === prevLines[prevCount - 1 - suffix]
+    ) {
+      suffix++;
+    }
+
+    const nextStatesIn = new Array<number>(lineCount);
+    const nextStatesOut = new Array<number>(lineCount);
+    const nextLineTokens = new Array<LineToken[]>(lineCount);
+    const nextLineDecs = new Array<EditorDecoration[]>(lineCount);
+
+    // Copy unchanged prefix directly.
+    for (let l = 0; l < prefix; l++) {
+      nextStatesIn[l] = prevStatesIn[l]!;
+      nextStatesOut[l] = prevStatesOut[l]!;
+      nextLineTokens[l] = prevLineTokens[l]!;
+      nextLineDecs[l] = prevLineDecs[l]!;
+    }
+
+    let state = prefix > 0 ? prevStatesOut[prefix - 1]! : STATE_NORMAL;
+    const suffixStartNext = lineCount - suffix;
+    const lineDelta = lineCount - prevCount;
+
+    let l = prefix;
+    while (l < lineCount) {
+      if (l >= suffixStartNext) {
+        const oldIdx = l - lineDelta;
+        if (prevStatesIn[oldIdx] === state) {
+          // Multiline lexer state converged; reuse all remaining cached lines.
+          for (let k = l; k < lineCount; k++) {
+            const src = k - lineDelta;
+            nextStatesIn[k] = prevStatesIn[src]!;
+            nextStatesOut[k] = prevStatesOut[src]!;
+            nextLineTokens[k] = prevLineTokens[src]!;
+            nextLineDecs[k] =
+              lineDelta === 0
+                ? prevLineDecs[src]!
+                : lineTokensToDecorations(k, prevLineTokens[src]!);
+          }
+          break;
+        }
+      }
+
+      nextStatesIn[l] = state;
+      const res = lexSqlLine(nextLines[l]!, state);
+      nextStatesOut[l] = res.stateOut;
+      nextLineTokens[l] = res.tokens;
+      nextLineDecs[l] = lineTokensToDecorations(l, res.tokens);
+      state = res.stateOut;
+      l++;
+    }
+
+    // Flatten line decorations into a single array.
+    let total = 0;
+    for (let i = 0; i < lineCount; i++) total += nextLineDecs[i]!.length;
+    const flat = new Array<EditorDecoration>(total);
+    let cursor = 0;
+    for (let i = 0; i < lineCount; i++) {
+      const decs = nextLineDecs[i]!;
+      for (let j = 0; j < decs.length; j++) {
+        flat[cursor++] = decs[j]!;
+      }
+    }
+
+    prevText = text;
+    prevLines = nextLines;
+    prevStatesIn = nextStatesIn;
+    prevStatesOut = nextStatesOut;
+    prevLineTokens = nextLineTokens;
+    prevLineDecs = nextLineDecs;
+    prevResult = flat;
+    return flat;
+  };
+}
+
+const defaultHighlighter = createSqlHighlighter();
+
+/**
+ * Synchronous, deterministic SQL syntax highlighter returning `EditorDecoration[]`
+ * with exact 0-based UTF-16 `{ line, column }` ranges.
+ *
+ * Avoids async built-in highlighter races on freshly opened or empty SQL editors.
+ */
+export function buildSqlDecorations(text: string): EditorDecoration[] {
+  return defaultHighlighter(text);
 }

@@ -4,7 +4,7 @@ import {
   type EditorDecoration,
   type EditorProps as BaseEditorProps,
 } from "nsh/base";
-import { buildSqlDecorations } from "../lib/sqlHighlight";
+import { createSqlHighlighter } from "../lib/sqlHighlight";
 
 export interface CodeEditorProps extends BaseEditorProps {}
 
@@ -26,8 +26,9 @@ export function CodeEditor(props: CodeEditorProps) {
     "onChange",
   ]);
 
-  const localText = signal(props.value ?? props.defaultValue ?? "");
+  const localText = signal(props.value === undefined ? (props.defaultValue ?? "") : "");
   const isSql = () => (props.language ?? "").toLowerCase() === "sql";
+  const highlightSql = createSqlHighlighter();
 
   const effectiveText = () => (props.value !== undefined ? (props.value ?? "") : localText());
 
@@ -36,7 +37,7 @@ export function CodeEditor(props: CodeEditorProps) {
     if (!isSql() || own.highlighting === false) {
       return extra.length > 0 ? extra : undefined;
     }
-    const sqlTokens = buildSqlDecorations(effectiveText());
+    const sqlTokens = highlightSql(effectiveText());
     return extra.length > 0 ? [...sqlTokens, ...extra] : sqlTokens;
   };
 
@@ -46,7 +47,9 @@ export function CodeEditor(props: CodeEditorProps) {
       highlighting={isSql() ? false : own.highlighting}
       decorations={mergedDecorations()}
       onChange={(ev) => {
-        localText.set(ev.value);
+        if (props.value === undefined) {
+          localText.set(ev.value);
+        }
         own.onChange?.(ev);
       }}
       fontSize={own.fontSize ?? 12}

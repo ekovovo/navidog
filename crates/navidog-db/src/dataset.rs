@@ -126,6 +126,13 @@ impl GridDataset {
         }
     }
 
+    /// Returns `(is_null, is_dirty)` in O(1) without allocating or formatting display text.
+    pub fn cell_flags(&self, row: usize, col: usize) -> (bool, bool) {
+        let is_dirty = self.is_cell_dirty(row, col);
+        let is_null = matches!(self.cell(row, col), Some(CellValue::Null) | None);
+        (is_null, is_dirty)
+    }
+
     /// Returns display text (`Cow`), `is_null`, and `is_dirty` in O(1) for native cell rendering.
     pub fn cell_display(&self, row: usize, col: usize) -> (Cow<'_, str>, bool, bool) {
         let is_dirty = self.is_cell_dirty(row, col);
@@ -1004,5 +1011,21 @@ mod tests {
         assert_eq!(ds.cell(1, 0), Some(&CellValue::Int(3)));
         assert_eq!(ds.cell(2, 0), Some(&CellValue::Int(4)));
         assert!(ds.build_row_changes().is_empty());
+    }
+
+    #[test]
+    fn cell_flags_matches_cell_display_without_formatting() {
+        let mut ds = GridDataset::new(
+            sample_cols(),
+            vec![vec![CellValue::Int(1), CellValue::Null]],
+        );
+        assert_eq!(ds.cell_flags(0, 0), (false, false));
+        assert_eq!(ds.cell_flags(0, 1), (true, false));
+
+        assert!(ds.set_cell_from_input(0, 1, "Alice"));
+        assert_eq!(ds.cell_flags(0, 1), (false, true));
+
+        assert!(ds.set_cell_value(0, 1, CellValue::Null));
+        assert_eq!(ds.cell_flags(0, 1), (true, false));
     }
 }
